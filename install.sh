@@ -9,6 +9,7 @@ if command -v readlink >/dev/null 2>&1; then
   fi
 fi
 cd "$(dirname "$SCRIPT_PATH")"
+SCRIPT_DIR="$(pwd)"
 
 find_node() {
   if command -v node >/dev/null 2>&1; then
@@ -59,9 +60,38 @@ TARGET_DIR="$(dirname "$TARGET_ASAR")"
 
 if [ ! -w "$TARGET_DIR" ] || { [ -e "$TARGET_ASAR" ] && [ ! -w "$TARGET_ASAR" ]; }; then
   if [ "$(id -u)" -ne 0 ]; then
-    echo "[twfoxtetrio] Permisos de administrador requeridos para modificar:"
-    echo "  $TARGET_ASAR"
-    exec sudo "$NODE_BIN" scripts/install.js "$@"
+    echo ""
+    echo "========================================================================"
+    echo "[twfoxtetrio] Permisos de administrador requeridos / Admin permissions required"
+    echo "========================================================================"
+    echo "ES: TETR.IO Desktop esta instalado en una carpeta protegida del sistema:"
+    echo "    $TARGET_ASAR"
+    echo "    El instalador usara permisos elevados para realizar estas operaciones:"
+    echo "    1. Leer app.asar y comprobar si twfoxtetrio ya esta instalado."
+    echo "    2. Crear app.asar.bak con el archivo original, si aun no existe."
+    echo "    3. Modificar preload.js y main.js dentro de app.asar para instalar el mod."
+    echo "    4. Verificar la integridad SHA-256 y reemplazar app.asar de forma segura."
+    echo "    No se instalaran programas ni se cambiaran otros archivos del sistema."
+    echo ""
+    echo "EN: TETR.IO Desktop is installed in a system-protected folder:"
+    echo "    $TARGET_ASAR"
+    echo "    The installer will use elevated permissions to do the following:"
+    echo "    1. Read app.asar and check whether twfoxtetrio is already installed."
+    echo "    2. Create app.asar.bak with the original file, if it does not exist."
+    echo "    3. Modify preload.js and main.js inside app.asar to install the mod."
+    echo "    4. Verify SHA-256 integrity and safely replace app.asar."
+    echo "    No programs will be installed and no other system files will be changed."
+    echo "========================================================================"
+    echo ""
+    if { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${XAUTHORITY:-}" ]; } && command -v pkexec >/dev/null 2>&1; then
+      echo "[twfoxtetrio] Solicitando permisos graficos (pkexec) / Requesting GUI elevation (pkexec)..."
+      if pkexec "$NODE_BIN" "$SCRIPT_DIR/scripts/install.js" "$@"; then
+        exit 0
+      fi
+      echo "[twfoxtetrio] pkexec fallo o fue cancelado; intentando sudo en terminal..."
+      echo "[twfoxtetrio] pkexec failed or was cancelled; falling back to terminal sudo..."
+    fi
+    exec sudo "$NODE_BIN" "$SCRIPT_DIR/scripts/install.js" "$@"
   fi
 fi
 

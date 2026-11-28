@@ -14,8 +14,41 @@ if not defined NODE_BIN (
   exit /b 1
 )
 
+set "TARGET_ASAR="
+for /f "delims=" %%P in ('"%NODE_BIN%" scripts\install.js --locate %*') do set "TARGET_ASAR=%%P"
+setlocal EnableDelayedExpansion
+(
 "%NODE_BIN%" scripts\install.js --uninstall %*
-set "ERR=%ERRORLEVEL%"
+set "ERR=!ERRORLEVEL!"
+if "!ERR!"=="5" (
+  net session >nul 2>nul
+  if errorlevel 1 (
+    echo.
+    echo ========================================================================
+    echo [twfoxtetrio] Permisos de administrador ^(UAC^) requeridos / Admin ^(UAC^) required
+    echo ========================================================================
+    echo ES: TETR.IO Desktop esta en una carpeta protegida ^(ej. Program Files^).
+    echo     Archivo que modificara el desinstalador: !TARGET_ASAR!
+    echo     Con permisos elevados, el desinstalador:
+    echo     1. Restaurara app.asar.bak, si existe; si no, quitara twfoxtetrio.
+    echo     2. Verificara SHA-256 del archivo restaurado o modificado.
+    echo     3. Eliminara app.asar.bak solo si logra restaurar el original desde esa copia.
+    echo     No cambiara otros archivos del sistema.
+    echo.
+    echo EN: TETR.IO Desktop is in a protected folder ^(e.g. Program Files^).
+    echo     File the uninstaller will modify: !TARGET_ASAR!
+    echo     With elevated permissions, the uninstaller will:
+    echo     1. Restore app.asar.bak if present; otherwise remove twfoxtetrio.
+    echo     2. Verify SHA-256 integrity of the restored or modified file.
+    echo     3. Remove app.asar.bak only if the original is successfully restored from it.
+    echo     No other system files will be changed.
+    echo ========================================================================
+    echo.
+    powershell -NoProfile -Command "$p = Start-Process -FilePath '%ComSpec%' -ArgumentList '/c \"\"%~f0\" %*\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    exit /b !ERRORLEVEL!
+  )
+)
 echo.
 pause
-exit /b %ERR%
+exit /b !ERR!
+)

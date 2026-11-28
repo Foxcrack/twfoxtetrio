@@ -31,8 +31,43 @@ pause
 exit /b 1
 
 :run_install
+set "TARGET_ASAR="
+for /f "delims=" %%P in ('"%NODE_BIN%" scripts\install.js --locate %*') do set "TARGET_ASAR=%%P"
+setlocal EnableDelayedExpansion
+(
 "%NODE_BIN%" scripts\install.js %*
-set "ERR=%ERRORLEVEL%"
+set "ERR=!ERRORLEVEL!"
+if "!ERR!"=="5" (
+  net session >nul 2>nul
+  if errorlevel 1 (
+    echo.
+    echo ========================================================================
+    echo [twfoxtetrio] Permisos de administrador ^(UAC^) requeridos / Admin ^(UAC^) required
+    echo ========================================================================
+    echo ES: TETR.IO Desktop esta en una carpeta protegida ^(ej. Program Files^).
+    echo     Archivo que modificara el instalador: !TARGET_ASAR!
+    echo     Con permisos elevados, el instalador:
+    echo     1. Leera app.asar y comprobara si twfoxtetrio ya esta instalado.
+    echo     2. Creara app.asar.bak con el original, si aun no existe.
+    echo     3. Modificara preload.js y main.js dentro de app.asar para instalar el mod.
+    echo     4. Verificara SHA-256 y reemplazara app.asar de forma segura.
+    echo     No instalara programas ni cambiara otros archivos del sistema.
+    echo.
+    echo EN: TETR.IO Desktop is in a protected folder ^(e.g. Program Files^).
+    echo     File the installer will modify: !TARGET_ASAR!
+    echo     With elevated permissions, the installer will:
+    echo     1. Read app.asar and check whether twfoxtetrio is already installed.
+    echo     2. Create app.asar.bak with the original file, if missing.
+    echo     3. Modify preload.js and main.js inside app.asar to install the mod.
+    echo     4. Verify SHA-256 integrity and safely replace app.asar.
+    echo     No programs will be installed and no other system files changed.
+    echo ========================================================================
+    echo.
+    powershell -NoProfile -Command "$p = Start-Process -FilePath '%ComSpec%' -ArgumentList '/c \"\"%~f0\" %*\"' -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    exit /b !ERRORLEVEL!
+  )
+)
 echo.
 pause
-exit /b %ERR%
+exit /b !ERR!
+)
