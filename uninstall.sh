@@ -27,8 +27,10 @@ find_node() {
 
 NODE_BIN="$(find_node || true)"
 if [ -z "$NODE_BIN" ]; then
-  echo "[twfoxtetrio] No se encontro Node.js en este equipo."
-  echo "Instala Node.js LTS (https://nodejs.org/) y vuelve a ejecutar bash uninstall.sh"
+	echo "ES: [twfoxtetrio] No se encontro Node.js en este equipo."
+	echo "ES: Instala Node.js LTS desde https://nodejs.org/ y vuelve a ejecutar uninstall.sh."
+	echo "EN: [twfoxtetrio] Node.js was not found on this device."
+	echo "EN: Install Node.js LTS from https://nodejs.org/ and run uninstall.sh again."
   exit 1
 fi
 

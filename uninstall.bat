@@ -8,8 +8,12 @@ if not defined NODE_BIN if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_BIN=
 if not defined NODE_BIN if exist "%LocalAppData%\Programs\nodejs\node.exe" set "NODE_BIN=%LocalAppData%\Programs\nodejs\node.exe"
 
 if not defined NODE_BIN (
-  echo [twfoxtetrio] No se encontro Node.js en este equipo.
-  echo Descarga Node.js LTS desde https://nodejs.org/ y ejecuta este archivo nuevamente.
+  echo ES: [twfoxtetrio] No se encontro Node.js en este equipo.
+  echo ES: Node.js LTS es necesario para desinstalar el mod; no se requieren otras dependencias.
+  echo EN: [twfoxtetrio] Node.js was not found on this device.
+  echo EN: Node.js LTS is required to uninstall the mod; no other dependencies are needed.
+  echo ES: Descargalo desde https://nodejs.org/ y vuelve a ejecutar uninstall.bat.
+  echo EN: Download it from https://nodejs.org/ and run uninstall.bat again.
   pause
   exit /b 1
 )

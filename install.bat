@@ -8,16 +8,21 @@ if not defined NODE_BIN if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_BIN=
 if not defined NODE_BIN if exist "%LocalAppData%\Programs\nodejs\node.exe" set "NODE_BIN=%LocalAppData%\Programs\nodejs\node.exe"
 if defined NODE_BIN goto :run_install
 
-echo [twfoxtetrio] No se encontro Node.js en este equipo.
-echo Node.js LTS es necesario para ejecutar el instalador.
+echo ES: [twfoxtetrio] No se encontro Node.js en este equipo.
+echo ES: Node.js LTS es necesario para ejecutar el instalador; no se requieren otras dependencias.
+echo EN: [twfoxtetrio] Node.js was not found on this device.
+echo EN: Node.js LTS is required to run the installer; no other dependencies are needed.
 where winget >nul 2>nul
 if errorlevel 1 goto :manual_node
 
 echo.
-set /p "INSTALL_NODE=Quieres instalar Node.js LTS automaticamente con winget ahora? (S/N): "
+echo ES: winget puede instalar Node.js LTS automaticamente.
+echo EN: winget can install Node.js LTS automatically.
+set /p "INSTALL_NODE=ES: Instalar ahora? / EN: Install now? (S/N, Y): "
 if /I not "%INSTALL_NODE%"=="S" if /I not "%INSTALL_NODE%"=="Y" goto :manual_node
 
-echo [twfoxtetrio] Instalando Node.js LTS...
+echo ES: Instalando Node.js LTS con winget...
+echo EN: Installing Node.js LTS with winget...
 winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
 if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_BIN=%ProgramFiles%\nodejs\node.exe"
 if not defined NODE_BIN if exist "%LocalAppData%\Programs\nodejs\node.exe" set "NODE_BIN=%LocalAppData%\Programs\nodejs\node.exe"
@@ -25,8 +30,10 @@ if defined NODE_BIN goto :run_install
 
 :manual_node
 echo.
-echo Descarga e instala Node.js LTS desde: https://nodejs.org/
-echo Luego cierra TETR.IO Desktop y vuelve a ejecutar install.bat.
+echo ES: Descarga e instala Node.js LTS desde: https://nodejs.org/
+echo EN: Download and install Node.js LTS from: https://nodejs.org/
+echo ES: Despues, cierra TETR.IO Desktop y vuelve a ejecutar install.bat.
+echo EN: Then close TETR.IO Desktop and run install.bat again.
 pause
 exit /b 1
 
