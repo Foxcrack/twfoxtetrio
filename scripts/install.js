@@ -290,7 +290,14 @@ function preserveReadableMode(targetPath, origMode) {
 }
 
 function rethrowFriendlyFsError(err, asarPath, action) {
-  if (err && (err.code === 'EACCES' || err.code === 'EPERM') && process.platform !== 'win32') {
+  if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+    if (process.platform === 'win32') {
+      const winErr = new Error(
+        'Permission denied modifying ' + asarPath + '. Administrator (UAC) permissions are required.'
+      );
+      winErr.exitCode = 5;
+      throw winErr;
+    }
     throw new Error(
       'Permission denied modifying ' + asarPath + '. Run with sudo: sudo bash ' +
       (action === 'uninstall' ? 'uninstall.sh' : 'install.sh') +
@@ -839,7 +846,7 @@ if (require.main === module) {
     main();
   } catch (err) {
     console.error('[twfoxtetrio] Error:', err && err.message ? err.message : err);
-    process.exitCode = 1;
+    process.exitCode = (err && typeof err.exitCode === 'number') ? err.exitCode : 1;
   }
 }
 
