@@ -130,3 +130,26 @@ test('buildOfflineBarState handles offline, checking, failed, and wifi restored 
   assert.equal(restoredSoft.buttonKey, 'DISMISS');
   assert.equal(restoredSoft.secondaryButtonKey, '');
 });
+
+test('extractBuildIdFromTetrioPath and encodeMsgpack build valid binary theorypack payloads', () => {
+  assert.equal(
+    logic.extractBuildIdFromTetrioPath('/js/tetrio.js?hv=f3e71a9a1.b554ad12d2f1.20261202T165821'),
+    '20261202T165821'
+  );
+  assert.equal(logic.extractBuildIdFromTetrioPath('/js/tetrio.js'), '');
+
+  const envFallback = logic.buildOfflineApiResponse('GET', '/api/server/environment', {}, { buildId: '20261202T165821' });
+  assert.equal(envFallback.body.vx, 'AAAAAAAAAAAAAAAAAAAAAA==');
+  assert.equal(envFallback.body.stats.players, 0);
+  assert.equal(envFallback.body.signature.client.build.id, '20261202T165821');
+
+  const packedOk = logic.encodeMsgpack({ success: true });
+  assert.ok(packedOk instanceof Uint8Array);
+  // fixmap(1) = 0x81, fixstr(7)="success", true = 0xc3
+  assert.equal(packedOk[0], 0x81);
+  assert.equal(packedOk[packedOk.length - 1], 0xc3);
+
+  const packedUser = logic.encodeMsgpack(logic.createSyntheticOfflineUser());
+  assert.ok(packedUser.length > 50);
+  assert.ok(Buffer.from(packedUser).toString('utf8').includes('OFFLINE-FOX'));
+});

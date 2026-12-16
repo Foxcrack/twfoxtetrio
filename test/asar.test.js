@@ -671,3 +671,123 @@ test('registerTwfoxMainIpc offline protocol caches TETR.IO assets online and ser
     fs.rmSync(tmpCache, { recursive: true, force: true });
   }
 });
+
+test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and boots offline from cached / + tetrio.js alone', async () => {
+  const { PassThrough } = require('node:stream');
+  const { registerTwfoxMainIpc } = require('../scripts/install');
+  const { encodeMsgpack } = require('../src/features/offline-logic');
+
+  // Case A: binary theorypack API responses cached online and served byte-for-byte offline
+  const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-tpbin-'));
+  try {
+    const handlers = new Map();
+    let protocolHandler = null;
+    let onlineNet = true;
+    const rawEnvBytes = Buffer.from([0x82, 0xa7, ...Buffer.from('success'), 0xc3, 0xa2, ...Buffer.from('vx'), 0xa0]);
+
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: { getPath: () => tmpBin, isReady: () => true },
+      session: { defaultSession: { protocol: { handle: (_s, fn) => { protocolHandler = fn; } } } },
+      net: {
+        async fetch(req) {
+          if (!onlineNet) throw new Error('ERR_INTERNET_DISCONNECTED');
+          const url = typeof req === 'string' ? req : req.url;
+          if (url === 'https://tetr.io/') {
+            return new Response('<html><script src="/js/tetrio.js?hv=abc.def.20261202T165821"></script></html>', {
+              status: 200,
+              headers: { 'content-type': 'text/html' }
+            });
+          }
+          if (url.startsWith('https://tetr.io/js/tetrio.js')) {
+            return new Response('/* client */', { status: 200, headers: { 'content-type': 'application/javascript' } });
+          }
+          if (url === 'https://tetr.io/api/server/environment') {
+            return new Response(rawEnvBytes, { status: 200, headers: { 'content-type': 'application/vnd.osk.theorypack' } });
+          }
+          return new Response('', { status: 404 });
+        }
+      },
+      https: { get: () => new PassThrough() },
+      crypto: require('node:crypto'),
+      fs,
+      path,
+      offlineCacheDir: tmpBin
+    });
+
+    await (await protocolHandler(new Request('https://tetr.io/'))).text();
+    await (await protocolHandler(new Request('https://tetr.io/js/tetrio.js?hv=abc.def.20261202T165821'))).text();
+    await (await protocolHandler(new Request('https://tetr.io/api/server/environment', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }))).arrayBuffer();
+    await new Promise((r) => setTimeout(r, 30));
+
+    onlineNet = false;
+    const offEnv = await protocolHandler(new Request('https://tetr.io/api/server/environment', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }));
+    assert.equal(offEnv.headers.get('content-type'), 'application/vnd.osk.theorypack');
+    assert.deepEqual(Buffer.from(await offEnv.arrayBuffer()), rawEnvBytes);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
+
+  // Case B: existing asset-only cache (/ + /js/tetrio.js?hv=..., api empty) still boots offline & encodes theorypack fallback with matching build ID
+  const tmpAssetsOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-tpfallback-'));
+  try {
+    const handlers = new Map();
+    let protocolHandler = null;
+    let onlineNet = true;
+
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: { getPath: () => tmpAssetsOnly, isReady: () => true },
+      session: { defaultSession: { protocol: { handle: (_s, fn) => { protocolHandler = fn; } } } },
+      net: {
+        async fetch(req) {
+          if (!onlineNet) throw new Error('ERR_INTERNET_DISCONNECTED');
+          const url = typeof req === 'string' ? req : req.url;
+          if (url === 'https://tetr.io/') {
+            return new Response('<html>TETR.IO</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+          }
+          if (url.startsWith('https://tetr.io/js/tetrio.js')) {
+            return new Response('/* client */', { status: 200, headers: { 'content-type': 'application/javascript' } });
+          }
+          return new Response('', { status: 404 });
+        }
+      },
+      https: { get: () => new PassThrough() },
+      crypto: require('node:crypto'),
+      fs,
+      path,
+      offlineCacheDir: tmpAssetsOnly
+    });
+
+    await (await protocolHandler(new Request('https://tetr.io/'))).text();
+    await (await protocolHandler(new Request('https://tetr.io/js/tetrio.js?hv=f3e71a9a1.b554ad12d2f1.20261202T165821'))).text();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const st = await handlers.get('twfoxtetrio-offline-status')();
+    assert.equal(st.hasCache, true, 'Caching / and /js/tetrio.js must satisfy offline boot check');
+
+    onlineNet = false;
+    const offEnv = await protocolHandler(new Request('https://tetr.io/api/server/environment', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }));
+    assert.equal(offEnv.status, 200);
+    assert.equal(offEnv.headers.get('content-type'), 'application/vnd.osk.theorypack');
+    const envBuf = Buffer.from(await offEnv.arrayBuffer());
+    assert.ok(envBuf.toString('utf8').includes('20261202T165821'), 'Must inject matching client build.id');
+    assert.ok(envBuf.toString('utf8').includes('AAAAAAAAAAAAAAAAAAAAAA=='), 'Must inject valid 16-byte vx base64');
+
+    const offMe = await protocolHandler(new Request('https://tetr.io/api/users/me', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }));
+    assert.equal(offMe.headers.get('content-type'), 'application/vnd.osk.theorypack');
+    const meBuf = Buffer.from(await offMe.arrayBuffer());
+    assert.ok(meBuf.toString('utf8').includes('OFFLINE-FOX'));
+    assert.ok(encodeMsgpack({ ok: true }).length > 0);
+  } finally {
+    fs.rmSync(tmpAssetsOnly, { recursive: true, force: true });
+  }
+});

@@ -379,7 +379,7 @@ function registerTwfoxMainIpc(deps) {
     bootedOffline: false,
     handlerRegistered: false,
     manifestLoaded: false,
-    manifest: { assets: {}, byPath: {}, api: {}, updatedAt: 0 }
+    manifest: { assets: {}, byPath: {}, api: {}, apiFiles: {}, updatedAt: 0 }
   };
 
   function resolveOfflineCacheRoot() {
@@ -409,6 +409,7 @@ function registerTwfoxMainIpc(deps) {
     const rootDir = resolveOfflineCacheRoot();
     if (!rootDir) return '';
     fs.mkdirSync(path.join(rootDir, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(rootDir, 'api'), { recursive: true });
     return rootDir;
   }
 
@@ -426,6 +427,7 @@ function registerTwfoxMainIpc(deps) {
             assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : {},
             byPath: parsed.byPath && typeof parsed.byPath === 'object' ? parsed.byPath : {},
             api: parsed.api && typeof parsed.api === 'object' ? parsed.api : {},
+            apiFiles: parsed.apiFiles && typeof parsed.apiFiles === 'object' ? parsed.apiFiles : {},
             updatedAt: Number(parsed.updatedAt) || 0
           };
         }
@@ -461,7 +463,116 @@ function registerTwfoxMainIpc(deps) {
     if (pathname === '/api/server/environment') return 'environment';
     if (pathname === '/api/users/me') return 'user_me';
     if (pathname === '/api/records/me') return 'records_me';
+    if (pathname === '/api/achievements/me') return 'achievements_me';
     return null;
+  }
+
+  function extractBuildIdFromManifest(m) {
+    try {
+      const rawUrl = m && m.byPath && m.byPath['/js/tetrio.js'];
+      const match = /[?&]hv=[^.&#]*\.[^.&#]*\.([^&#]+)/.exec(String(rawUrl || ''));
+      return match ? decodeURIComponent(match[1]) : 'offline-local';
+    } catch (_) {
+      return 'offline-local';
+    }
+  }
+
+  function encodeMsgpack(value) {
+    const out = [];
+
+    function pushUint16(n) {
+      out.push((n >>> 8) & 0xff, n & 0xff);
+    }
+
+    function pushUint32(n) {
+      out.push((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+    }
+
+    function writeStr(str) {
+      const bytes = Buffer.from(String(str), 'utf8');
+      const len = bytes.length;
+      if (len <= 31) {
+        out.push(0xa0 | len);
+      } else if (len <= 0xff) {
+        out.push(0xd9, len);
+      } else if (len <= 0xffff) {
+        out.push(0xda);
+        pushUint16(len);
+      } else {
+        out.push(0xdb);
+        pushUint32(len);
+      }
+      for (let i = 0; i < len; i++) out.push(bytes[i]);
+    }
+
+    function writeVal(val) {
+      if (val === null || val === undefined) {
+        out.push(0xc0);
+        return;
+      }
+      const t = typeof val;
+      if (t === 'boolean') {
+        out.push(val ? 0xc3 : 0xc2);
+        return;
+      }
+      if (t === 'number') {
+        if (Number.isInteger(val) && val >= -2147483648 && val <= 0xffffffff) {
+          if (val >= 0) {
+            if (val <= 0x7f) out.push(val);
+            else if (val <= 0xff) out.push(0xcc, val);
+            else if (val <= 0xffff) { out.push(0xcd); pushUint16(val); }
+            else { out.push(0xce); pushUint32(val); }
+          } else if (val >= -32) {
+            out.push(val & 0xff);
+          } else if (val >= -128) {
+            out.push(0xd0, val & 0xff);
+          } else if (val >= -32768) {
+            out.push(0xd1);
+            pushUint16(val & 0xffff);
+          } else {
+            out.push(0xd2);
+            pushUint32(val >>> 0);
+          }
+          return;
+        }
+        const fbuf = Buffer.allocUnsafe(8);
+        fbuf.writeDoubleBE(Number.isFinite(val) ? val : 0, 0);
+        out.push(0xcb);
+        for (let i = 0; i < 8; i++) out.push(fbuf[i]);
+        return;
+      }
+      if (t === 'string') {
+        writeStr(val);
+        return;
+      }
+      if (Array.isArray(val)) {
+        const len = val.length;
+        if (len <= 15) out.push(0x90 | len);
+        else if (len <= 0xffff) { out.push(0xdc); pushUint16(len); }
+        else { out.push(0xdd); pushUint32(len); }
+        for (let i = 0; i < len; i++) writeVal(val[i] === undefined ? null : val[i]);
+        return;
+      }
+      if (t === 'object') {
+        const keys = Object.keys(val).filter((k) => {
+          const v = val[k];
+          return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol';
+        });
+        const len = keys.length;
+        if (len <= 15) out.push(0x80 | len);
+        else if (len <= 0xffff) { out.push(0xde); pushUint16(len); }
+        else { out.push(0xdf); pushUint32(len); }
+        for (let i = 0; i < len; i++) {
+          writeStr(keys[i]);
+          writeVal(val[keys[i]]);
+        }
+        return;
+      }
+      out.push(0xc0);
+    }
+
+    writeVal(value);
+    return Buffer.from(out);
   }
 
   function sanitizeUserMePayload(payload) {
@@ -496,7 +607,15 @@ function registerTwfoxMainIpc(deps) {
       }
       return {
         status: 200,
-        body: { success: true, signature: { version: 1, client: { build: { id: 'offline-local' } } } }
+        body: {
+          success: true,
+          vx: 'AAAAAAAAAAAAAAAAAAAAAA==',
+          stats: { players: 0, gamesplayed: 0, gametime: 0 },
+          signature: {
+            version: 1,
+            client: { build: { id: extractBuildIdFromManifest(m) } }
+          }
+        }
       };
     }
     if (upper === 'GET' && cleanPath === '/api/users/me') {
@@ -513,8 +632,12 @@ function registerTwfoxMainIpc(deps) {
             role: 'anon',
             xp: 0,
             country: null,
+            privacy_showcounty: false,
             bannedstatus: 'ok',
             warnings: [],
+            badges: [],
+            ar: 0,
+            ar_counts: {},
             thanked: false,
             league: {
               gamesplayed: 0,
@@ -586,8 +709,9 @@ function registerTwfoxMainIpc(deps) {
     try {
       const m = loadOfflineManifest();
       const hasRoot = Boolean(findCachedAssetEntry(new URL('https://tetr.io/')));
-      const hasEnv = Boolean(m.api && m.api.environment);
-      return hasRoot && hasEnv;
+      const hasClientJs = Boolean(findCachedAssetEntry(new URL('https://tetr.io/js/tetrio.js')));
+      const hasEnv = Boolean((m.api && m.api.environment) || (m.apiFiles && m.apiFiles.environment));
+      return hasRoot && (hasClientJs || hasEnv);
     } catch (_) {
       return false;
     }
@@ -615,18 +739,47 @@ function registerTwfoxMainIpc(deps) {
     } catch (_) {}
   }
 
-  function cacheApiPayload(slot, rawText) {
-    if (!slot || !rawText) return;
+  function cacheApiPayload(slot, contentType, rawBuf) {
+    if (!slot || !rawBuf || rawBuf.length === 0) return;
+    const ct = String(contentType || '').toLowerCase();
+    const m = loadOfflineManifest();
+    if (ct.includes('json')) {
+      try {
+        let parsed = JSON.parse(rawBuf.toString('utf8'));
+        if (slot === 'user_me') {
+          parsed = sanitizeUserMePayload(parsed);
+        }
+        if (!parsed || typeof parsed !== 'object') return;
+        m.api[slot] = parsed;
+        saveOfflineManifest();
+      } catch (_) {}
+      return;
+    }
+    const rootDir = ensureOfflineDirs();
+    if (!rootDir) return;
+    const fileName = String(slot).replace(/[^a-z0-9_-]/gi, '_') + '.bin';
     try {
-      let parsed = JSON.parse(rawText);
-      if (slot === 'user_me') {
-        parsed = sanitizeUserMePayload(parsed);
-      }
-      if (!parsed || typeof parsed !== 'object') return;
-      const m = loadOfflineManifest();
-      m.api[slot] = parsed;
+      fs.writeFileSync(path.join(rootDir, 'api', fileName), rawBuf);
+      m.apiFiles[slot] = {
+        file: fileName,
+        contentType: String(contentType || 'application/vnd.osk.theorypack'),
+        size: rawBuf.length,
+        updatedAt: Date.now()
+      };
       saveOfflineManifest();
     } catch (_) {}
+  }
+
+  function findCachedApiBinary(slot) {
+    if (!slot) return null;
+    const m = loadOfflineManifest();
+    const entry = m.apiFiles && m.apiFiles[slot];
+    if (!entry || !entry.file) return null;
+    const rootDir = resolveOfflineCacheRoot();
+    if (!rootDir) return null;
+    const filePath = path.join(rootDir, 'api', path.basename(entry.file));
+    if (!fs.existsSync(filePath)) return null;
+    return { entry, filePath };
   }
 
   function notifyWindowsOfflineChanged() {
@@ -653,17 +806,48 @@ function registerTwfoxMainIpc(deps) {
     };
   }
 
-  function serveOfflineProtocolResponse(method, urlObj) {
-    const headersJson = {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store'
-    };
+  function serveOfflineProtocolResponse(method, urlObj, request) {
     const pathname = urlObj.pathname || '/';
     if (pathname.startsWith('/api/')) {
+      let acceptHeader = '';
+      try {
+        if (request && request.headers && typeof request.headers.get === 'function') {
+          acceptHeader = String(request.headers.get('accept') || '').toLowerCase();
+        }
+      } catch (_) {}
+      const wantsTheorypack = acceptHeader.includes('application/vnd.osk.theorypack');
+      const slot = String(method || 'GET').toUpperCase() === 'GET' ? getCacheableApiSlot(pathname) : null;
+      if (slot) {
+        const binHit = findCachedApiBinary(slot);
+        if (binHit && (wantsTheorypack || !String(binHit.entry.contentType || '').toLowerCase().includes('theorypack'))) {
+          try {
+            const rawBuf = fs.readFileSync(binHit.filePath);
+            return new ResponseCtor(rawBuf, {
+              status: 200,
+              headers: {
+                'content-type': binHit.entry.contentType || 'application/vnd.osk.theorypack',
+                'cache-control': 'no-store'
+              }
+            });
+          } catch (_) {}
+        }
+      }
       const apiRes = buildOfflineApiPayload(method, pathname);
+      if (wantsTheorypack) {
+        return new ResponseCtor(encodeMsgpack(apiRes.body), {
+          status: apiRes.status,
+          headers: {
+            'content-type': 'application/vnd.osk.theorypack',
+            'cache-control': 'no-store'
+          }
+        });
+      }
       return new ResponseCtor(JSON.stringify(apiRes.body), {
         status: apiRes.status,
-        headers: headersJson
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store'
+        }
       });
     }
     if (pathname.startsWith('/ribbon')) {
@@ -708,7 +892,7 @@ function registerTwfoxMainIpc(deps) {
     const pathname = urlObj.pathname || '/';
 
     if (offlineState.offlineMode) {
-      return serveOfflineProtocolResponse(method, urlObj);
+      return serveOfflineProtocolResponse(method, urlObj, request);
     }
 
     try {
@@ -716,18 +900,18 @@ function registerTwfoxMainIpc(deps) {
       if (res && res.ok && method === 'GET' && typeof res.clone === 'function') {
         const hasRange =
           request && request.headers && typeof request.headers.get === 'function' && Boolean(request.headers.get('range'));
+        const contentType =
+          res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
         const apiSlot = getCacheableApiSlot(pathname);
         if (apiSlot) {
           const clonedApi = res.clone();
-          Promise.resolve(clonedApi.text())
-            .then((txt) => cacheApiPayload(apiSlot, txt))
+          Promise.resolve(clonedApi.arrayBuffer())
+            .then((ab) => cacheApiPayload(apiSlot, contentType || 'application/vnd.osk.theorypack', Buffer.from(ab)))
             .catch(() => {});
         } else if (!hasRange && isCacheableTetrioAssetPath(pathname)) {
-          const contentType =
-            res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : 'application/octet-stream';
           const clonedAsset = res.clone();
           Promise.resolve(clonedAsset.arrayBuffer())
-            .then((ab) => cacheAssetBuffer(urlObj, contentType, Buffer.from(ab)))
+            .then((ab) => cacheAssetBuffer(urlObj, contentType || 'application/octet-stream', Buffer.from(ab)))
             .catch(() => {});
         }
       }
@@ -744,7 +928,7 @@ function registerTwfoxMainIpc(deps) {
       if (!prevMode) {
         notifyWindowsOfflineChanged();
       }
-      return serveOfflineProtocolResponse(method, urlObj);
+      return serveOfflineProtocolResponse(method, urlObj, request);
     }
   }
 

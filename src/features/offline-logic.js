@@ -40,8 +40,148 @@
   const CACHEABLE_API_MAP = {
     '/api/server/environment': 'environment',
     '/api/users/me': 'user_me',
-    '/api/records/me': 'records_me'
+    '/api/records/me': 'records_me',
+    '/api/achievements/me': 'achievements_me'
   };
+
+  function extractBuildIdFromTetrioPath(urlOrPath) {
+    const match = /[?&]hv=[^.&#]*\.[^.&#]*\.([^&#]+)/.exec(String(urlOrPath || ''));
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+
+  function encodeMsgpack(value) {
+    const out = [];
+    const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+    function pushUint16(n) {
+      out.push((n >>> 8) & 0xff, n & 0xff);
+    }
+
+    function pushUint32(n) {
+      out.push((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+    }
+
+    function utf8Bytes(str) {
+      if (textEncoder) {
+        return textEncoder.encode(str);
+      }
+      if (typeof Buffer === 'function') {
+        return Buffer.from(str, 'utf8');
+      }
+      const esc = unescape(encodeURIComponent(str));
+      const arr = new Uint8Array(esc.length);
+      for (let i = 0; i < esc.length; i++) arr[i] = esc.charCodeAt(i);
+      return arr;
+    }
+
+    function writeStr(str) {
+      const bytes = utf8Bytes(str);
+      const len = bytes.length;
+      if (len <= 31) {
+        out.push(0xa0 | len);
+      } else if (len <= 0xff) {
+        out.push(0xd9, len);
+      } else if (len <= 0xffff) {
+        out.push(0xda);
+        pushUint16(len);
+      } else {
+        out.push(0xdb);
+        pushUint32(len);
+      }
+      for (let i = 0; i < len; i++) out.push(bytes[i]);
+    }
+
+    function writeVal(val) {
+      if (val === null || val === undefined) {
+        out.push(0xc0);
+        return;
+      }
+      const t = typeof val;
+      if (t === 'boolean') {
+        out.push(val ? 0xc3 : 0xc2);
+        return;
+      }
+      if (t === 'number') {
+        if (Number.isInteger(val) && val >= -2147483648 && val <= 0xffffffff) {
+          if (val >= 0) {
+            if (val <= 0x7f) {
+              out.push(val);
+            } else if (val <= 0xff) {
+              out.push(0xcc, val);
+            } else if (val <= 0xffff) {
+              out.push(0xcd);
+              pushUint16(val);
+            } else {
+              out.push(0xce);
+              pushUint32(val);
+            }
+          } else if (val >= -32) {
+            out.push(val & 0xff);
+          } else if (val >= -128) {
+            out.push(0xd0, val & 0xff);
+          } else if (val >= -32768) {
+            out.push(0xd1);
+            pushUint16(val & 0xffff);
+          } else {
+            out.push(0xd2);
+            pushUint32(val >>> 0);
+          }
+          return;
+        }
+        const ab = new ArrayBuffer(8);
+        new DataView(ab).setFloat64(0, Number.isFinite(val) ? val : 0, false);
+        out.push(0xcb);
+        const fbytes = new Uint8Array(ab);
+        for (let i = 0; i < 8; i++) out.push(fbytes[i]);
+        return;
+      }
+      if (t === 'string') {
+        writeStr(val);
+        return;
+      }
+      if (Array.isArray(val)) {
+        const len = val.length;
+        if (len <= 15) {
+          out.push(0x90 | len);
+        } else if (len <= 0xffff) {
+          out.push(0xdc);
+          pushUint16(len);
+        } else {
+          out.push(0xdd);
+          pushUint32(len);
+        }
+        for (let i = 0; i < len; i++) {
+          writeVal(val[i] === undefined ? null : val[i]);
+        }
+        return;
+      }
+      if (t === 'object') {
+        const keys = Object.keys(val).filter((k) => {
+          const v = val[k];
+          return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol';
+        });
+        const len = keys.length;
+        if (len <= 15) {
+          out.push(0x80 | len);
+        } else if (len <= 0xffff) {
+          out.push(0xde);
+          pushUint16(len);
+        } else {
+          out.push(0xdf);
+          pushUint32(len);
+        }
+        for (let i = 0; i < len; i++) {
+          writeStr(keys[i]);
+          writeVal(val[keys[i]]);
+        }
+        return;
+      }
+      out.push(0xc0);
+    }
+
+    writeVal(value);
+    return new Uint8Array(out);
+  }
 
   function normalizePathname(urlOrPath) {
     const raw = String(urlOrPath || '').trim();
@@ -136,8 +276,12 @@
         role: 'anon',
         xp: 0,
         country: null,
+        privacy_showcounty: false,
         bannedstatus: 'ok',
         warnings: [],
+        badges: [],
+        ar: 0,
+        ar_counts: {},
         thanked: false,
         league: {
           gamesplayed: 0,
@@ -156,10 +300,11 @@
     };
   }
 
-  function buildOfflineApiResponse(method, pathname, cachedApi) {
+  function buildOfflineApiResponse(method, pathname, cachedApi, opts) {
     const upperMethod = String(method || 'GET').toUpperCase();
     const cleanPath = normalizePathname(pathname);
     const cache = cachedApi && typeof cachedApi === 'object' ? cachedApi : {};
+    const options = opts && typeof opts === 'object' ? opts : {};
 
     if (upperMethod === 'GET' && cleanPath === '/api/server/environment') {
       if (cache.environment && typeof cache.environment === 'object') {
@@ -169,9 +314,11 @@
         status: 200,
         body: {
           success: true,
+          vx: 'AAAAAAAAAAAAAAAAAAAAAA==',
+          stats: { players: 0, gamesplayed: 0, gametime: 0 },
           signature: {
             version: 1,
-            client: { build: { id: 'offline-local' } }
+            client: { build: { id: options.buildId || 'offline-local' } }
           }
         }
       };
@@ -298,6 +445,8 @@
     isTetrioHost,
     isCacheableTetrioAsset,
     isCacheableTetrioApi,
+    extractBuildIdFromTetrioPath,
+    encodeMsgpack,
     sanitizeCachedUserMe,
     createSyntheticOfflineUser,
     buildOfflineApiResponse,
