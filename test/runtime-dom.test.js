@@ -4851,3 +4851,170 @@ test('Desktop updater launches standalone WinForms updater via UPDATE NOW and in
     if (i18nGlobal) i18nGlobal.destroy();
   }
 });
+
+test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and shows top WiFi check bar', async () => {
+  let wifiOnline = false;
+  let reconnectCalls = 0;
+  const offlineIpc = {
+    async invoke(channel) {
+      if (channel === 'twfoxtetrio-offline-status') {
+        return { ok: true, offlineMode: true, bootedOffline: true, hasCache: true };
+      }
+      if (channel === 'twfoxtetrio-check-wifi') {
+        return { ok: true, online: wifiOnline, offlineMode: !wifiOnline, bootedOffline: true, hasCache: true };
+      }
+      if (channel === 'twfoxtetrio-reconnect-online') {
+        if (!wifiOnline) return { ok: false, online: false };
+        reconnectCalls += 1;
+        return { ok: true, online: true, offlineMode: false, bootedOffline: false };
+      }
+      return null;
+    }
+  };
+
+  const env = createFakeDomEnvironment('https:', {
+    IS_ELECTRON: true,
+    IPC: offlineIpc,
+    __TWFOX_DISABLE_OFFLINE_POLL__: true,
+    __TWFOX_UPDATE_CHECK_DELAY_MS__: 999999
+  });
+
+  const doc = env.context.document;
+  const playMulti = doc.createElement('div');
+  playMulti.setAttribute('id', 'play_multi');
+  const playSolo = doc.createElement('div');
+  playSolo.setAttribute('id', 'play_solo');
+  const sigChannel = doc.createElement('div');
+  sigChannel.setAttribute('id', 'sig_channel');
+  env.homeMenu.appendChild(playMulti);
+  env.homeMenu.appendChild(playSolo);
+  env.homeMenu.appendChild(sigChannel);
+
+  const offlineMode = env.context.__TWFOX_INTERNAL__.offlineMode;
+  const modUpdater = env.context.__TWFOX_INTERNAL__.modUpdater;
+  const i18nGlobal = env.context.__TWFOX_INTERNAL__.i18nGlobal;
+
+  try {
+    env.triggerDOMContentLoaded();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(offlineMode.isOffline(), true);
+    assert.equal(env.body.classList.contains('twfox-offline-mode'), true);
+
+    const bar = doc.getElementById('twfoxtetrio-offline-bar');
+    const barLabel = doc.getElementById('twfoxtetrio-offline-label');
+    const barBtn = doc.getElementById('twfoxtetrio-offline-btn');
+    assert.ok(bar, 'Top offline bar must render');
+    assert.equal(bar.classList.contains('hidden'), false);
+    assert.equal(barLabel.textContent, 'OFFLINE MODE · SOLO & CONFIG');
+    assert.equal(barBtn.textContent, 'CHECK WIFI CONNECTION');
+    assert.equal(playMulti.getAttribute('data-twfox-offline-badge'), 'NO WIFI');
+    assert.equal(
+      doc.getElementById('twfoxtetrio-card-multi').getAttribute('data-twfox-offline-badge'),
+      'NO WIFI'
+    );
+
+    // Clicking locked Multiplayer element via capture listener prevents propagation and shows toast
+    let prevented = false;
+    let stopped = false;
+    env.dispatchDocEvent('click', {
+      target: playMulti,
+      preventDefault() { prevented = true; },
+      stopImmediatePropagation() { stopped = true; },
+      stopPropagation() {}
+    });
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.ok(doc.getElementById('twfoxtetrio-offline-toast'));
+
+    // Clicking FOXMOD MULTIPLAYER card directly is refused while offline
+    env.elements.get('twfoxtetrio-home-foxmod').click();
+    env.elements.get('twfoxtetrio-card-multi').click();
+    const multiReq = doc.getElementById('twfoxtetrio-multi-request');
+    assert.equal(Boolean(multiReq && multiReq.classList.contains('is-open')), false);
+
+    // Solo / Practice / Config remain openable
+    env.elements.get('twfoxtetrio-card-practice').click();
+    assert.equal(env.menus.getAttribute('data-menu-type'), 'foxmod_practice');
+    env.elements.get('twfoxtetrio-card-config').click();
+    assert.equal(env.menus.getAttribute('data-menu-type'), 'foxmod_config');
+
+    // Switching to Spanish localizes the top offline bar cleanly
+    doc.getElementById('twfoxtetrio-lang-es-btn').click();
+    assert.equal(barLabel.textContent, 'MODO SIN CONEXIÓN · SOLO Y AJUSTES');
+    assert.equal(barBtn.textContent, 'COMPROBAR CONEXIÓN WIFI');
+
+    // Updater stays cleanly guarded while offline
+    const updCheck = await modUpdater.checkForUpdates({ force: true });
+    assert.equal(updCheck.status, 'error');
+
+    // Click CHECK WIFI while still down -> shows NO WIFI SIGNAL / SIN SEÑAL WIFI
+    barBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(barLabel.textContent, 'SIN SEÑAL WIFI');
+
+    // WiFi returns -> click CHECK WIFI -> turns green & shows RECONECTAR EN LÍNEA
+    wifiOnline = true;
+    barBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(bar.classList.contains('is-restored'), true);
+    assert.equal(barLabel.textContent, '¡CONEXIÓN WIFI RESTAURADA!');
+    assert.equal(barBtn.textContent, 'RECONECTAR EN LÍNEA');
+
+    // Click RECONNECT ONLINE -> invokes twfoxtetrio-reconnect-online
+    barBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(reconnectCalls, 1);
+  } finally {
+    offlineMode.destroy();
+    if (modUpdater) modUpdater.destroy();
+    if (i18nGlobal) i18nGlobal.destroy();
+  }
+});
+
+test('offlineMode renders error.html launcher helper with cached offline button when file: protocol loads', async () => {
+  let enterOfflineCalls = 0;
+  let wifiCheckCalls = 0;
+  const fileIpc = {
+    async invoke(channel) {
+      if (channel === 'twfoxtetrio-offline-status') {
+        return { ok: true, offlineMode: false, bootedOffline: false, hasCache: true };
+      }
+      if (channel === 'twfoxtetrio-enter-offline') {
+        enterOfflineCalls += 1;
+        return { ok: true, offlineMode: true, bootedOffline: true };
+      }
+      if (channel === 'twfoxtetrio-check-wifi') {
+        wifiCheckCalls += 1;
+        return { ok: true, online: false, hasCache: true };
+      }
+      return null;
+    }
+  };
+
+  const env = createFakeDomEnvironment('file:', {
+    IS_ELECTRON: true,
+    IPC: fileIpc,
+    __TWFOX_DISABLE_OFFLINE_POLL__: true
+  });
+  const doc = env.context.document;
+  const offlineMode = env.context.__TWFOX_INTERNAL__.offlineMode;
+
+  try {
+    env.triggerDOMContentLoaded();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const playOffBtn = doc.getElementById('twfoxtetrio-error-play-offline-btn');
+    const checkBtn = doc.getElementById('twfoxtetrio-error-check-wifi-btn');
+    assert.ok(playOffBtn, 'error.html must offer PLAY OFFLINE button when cached');
+    assert.ok(checkBtn, 'error.html must offer CHECK WIFI CONNECTION button');
+
+    playOffBtn.click();
+    checkBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(enterOfflineCalls, 1);
+    assert.equal(wifiCheckCalls, 1);
+  } finally {
+    offlineMode.destroy();
+  }
+});

@@ -360,14 +360,506 @@ function registerTwfoxMainIpc(deps) {
   const ipcMain = d.ipcMain;
   const app = d.app;
   const shell = d.shell;
+  const session = d.session;
+  const net = d.net;
+  const BrowserWindow = d.BrowserWindow;
   const https = d.https;
   const fs = d.fs;
   const path = d.path;
   const cp = d.cp;
+  const cryptoMod = d.crypto || null;
+  const ResponseCtor = d.Response || (typeof Response !== 'undefined' ? Response : null);
   const processRef = d.processRef || process;
   if (!ipcMain || !https || !fs || !path) return;
 
   const SELF_UPDATE_RAW_BASE = 'https://raw.githubusercontent.com/Foxcrack/twfoxtetrio/main/';
+  const OFFLINE_CACHE_MAX_ASSET_BYTES = 32 * 1024 * 1024;
+  const offlineState = {
+    offlineMode: false,
+    bootedOffline: false,
+    handlerRegistered: false,
+    manifestLoaded: false,
+    manifest: { assets: {}, byPath: {}, api: {}, updatedAt: 0 }
+  };
+
+  function resolveOfflineCacheRoot() {
+    if (d.offlineCacheDir) return String(d.offlineCacheDir);
+    if (app && typeof app.getPath === 'function') {
+      try {
+        return path.join(app.getPath('userData'), 'foxmod-offline-cache');
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function hashOfflineKey(rawKey) {
+    const str = String(rawKey || '/');
+    if (cryptoMod && typeof cryptoMod.createHash === 'function') {
+      return cryptoMod.createHash('sha256').update(str).digest('hex').slice(0, 32);
+    }
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return 'k_' + h.toString(16) + '_' + str.length;
+  }
+
+  function ensureOfflineDirs() {
+    const rootDir = resolveOfflineCacheRoot();
+    if (!rootDir) return '';
+    fs.mkdirSync(path.join(rootDir, 'assets'), { recursive: true });
+    return rootDir;
+  }
+
+  function loadOfflineManifest() {
+    if (offlineState.manifestLoaded) return offlineState.manifest;
+    offlineState.manifestLoaded = true;
+    const rootDir = resolveOfflineCacheRoot();
+    if (!rootDir) return offlineState.manifest;
+    const manifestPath = path.join(rootDir, 'manifest.json');
+    try {
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          offlineState.manifest = {
+            assets: parsed.assets && typeof parsed.assets === 'object' ? parsed.assets : {},
+            byPath: parsed.byPath && typeof parsed.byPath === 'object' ? parsed.byPath : {},
+            api: parsed.api && typeof parsed.api === 'object' ? parsed.api : {},
+            updatedAt: Number(parsed.updatedAt) || 0
+          };
+        }
+      }
+    } catch (_) {}
+    return offlineState.manifest;
+  }
+
+  function saveOfflineManifest() {
+    const rootDir = ensureOfflineDirs();
+    if (!rootDir) return;
+    try {
+      offlineState.manifest.updatedAt = Date.now();
+      const manifestPath = path.join(rootDir, 'manifest.json');
+      fs.writeFileSync(manifestPath, JSON.stringify(offlineState.manifest), 'utf8');
+    } catch (_) {}
+  }
+
+  function isCacheableTetrioAssetPath(pathname) {
+    const p = String(pathname || '/');
+    if (p.startsWith('/api/') || p.startsWith('/ribbon')) return false;
+    if (p === '/' || p === '/index.html' || p === '/bootstrap.js' || p === '/favicon.ico') return true;
+    return (
+      p.startsWith('/js/') ||
+      p.startsWith('/css/') ||
+      p.startsWith('/res/') ||
+      p.startsWith('/sfx/') ||
+      p.startsWith('/fonts/')
+    );
+  }
+
+  function getCacheableApiSlot(pathname) {
+    if (pathname === '/api/server/environment') return 'environment';
+    if (pathname === '/api/users/me') return 'user_me';
+    if (pathname === '/api/records/me') return 'records_me';
+    return null;
+  }
+
+  function sanitizeUserMePayload(payload) {
+    if (!payload || typeof payload !== 'object') return payload;
+    let copy;
+    try {
+      copy = JSON.parse(JSON.stringify(payload));
+    } catch (_) {
+      return null;
+    }
+    const sensitive = ['email', 'totp', 'token', 'session', 'password', 'connections'];
+    for (const k of sensitive) {
+      if (Object.prototype.hasOwnProperty.call(copy, k)) delete copy[k];
+    }
+    if (copy.user && typeof copy.user === 'object') {
+      for (const k of sensitive) {
+        if (Object.prototype.hasOwnProperty.call(copy.user, k)) delete copy.user[k];
+      }
+    }
+    return copy;
+  }
+
+  function buildOfflineApiPayload(method, pathname) {
+    const m = loadOfflineManifest();
+    const upper = String(method || 'GET').toUpperCase();
+    const cleanPath = String(pathname || '/');
+    const apiCache = m.api || {};
+
+    if (upper === 'GET' && cleanPath === '/api/server/environment') {
+      if (apiCache.environment && typeof apiCache.environment === 'object') {
+        return { status: 200, body: apiCache.environment };
+      }
+      return {
+        status: 200,
+        body: { success: true, signature: { version: 1, client: { build: { id: 'offline-local' } } } }
+      };
+    }
+    if (upper === 'GET' && cleanPath === '/api/users/me') {
+      if (apiCache.user_me && typeof apiCache.user_me === 'object' && apiCache.user_me.user) {
+        return { status: 200, body: sanitizeUserMePayload(apiCache.user_me) };
+      }
+      return {
+        status: 200,
+        body: {
+          success: true,
+          user: {
+            _id: '000000000000000000000000',
+            username: 'OFFLINE-FOX',
+            role: 'anon',
+            xp: 0,
+            country: null,
+            bannedstatus: 'ok',
+            warnings: [],
+            thanked: false,
+            league: {
+              gamesplayed: 0,
+              gameswon: 0,
+              tr: -1,
+              glicko: 1500,
+              rd: 500,
+              rank: 'z',
+              bestrank: 'z',
+              standing: -1
+            },
+            records: {},
+            zen: { level: 1, score: 0 },
+            zenith: {}
+          }
+        }
+      };
+    }
+    if (upper === 'POST' && cleanPath === '/api/users/anonymousJoin') {
+      return {
+        status: 200,
+        body: {
+          success: true,
+          token: 'offline-local',
+          userid: '000000000000000000000000',
+          newname: true
+        }
+      };
+    }
+    if (upper === 'GET' && cleanPath === '/api/records/me') {
+      if (apiCache.records_me && typeof apiCache.records_me === 'object') {
+        return { status: 200, body: apiCache.records_me };
+      }
+      return { status: 200, body: { success: true, records: {} } };
+    }
+    if (
+      (upper === 'POST' &&
+        (cleanPath === '/api/games/anchor' ||
+          cleanPath === '/api/games/zen' ||
+          cleanPath === '/api/users/setPreferences')) ||
+      (upper === 'GET' && cleanPath === '/api/achievements/me')
+    ) {
+      return { status: 200, body: { success: true } };
+    }
+    return {
+      status: 200,
+      body: { success: false, error: { msg: 'Offline mode — local Solo & Config only' } }
+    };
+  }
+
+  function findCachedAssetEntry(urlObj) {
+    const m = loadOfflineManifest();
+    const pathname = urlObj.pathname || '/';
+    const exactKey = pathname + (urlObj.search || '');
+    const entry =
+      (m.assets && m.assets[exactKey]) ||
+      (m.byPath && m.byPath[pathname] && m.assets && m.assets[m.byPath[pathname]]) ||
+      (pathname === '/' ? (m.assets && m.assets['/index.html']) || (m.byPath && m.byPath['/index.html'] && m.assets[m.byPath['/index.html']]) : null) ||
+      null;
+    if (!entry || !entry.file) return null;
+    const rootDir = resolveOfflineCacheRoot();
+    if (!rootDir) return null;
+    const filePath = path.join(rootDir, 'assets', path.basename(entry.file));
+    if (!fs.existsSync(filePath)) return null;
+    return { entry, filePath };
+  }
+
+  function hasOfflineBootCache() {
+    try {
+      const m = loadOfflineManifest();
+      const hasRoot = Boolean(findCachedAssetEntry(new URL('https://tetr.io/')));
+      const hasEnv = Boolean(m.api && m.api.environment);
+      return hasRoot && hasEnv;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function cacheAssetBuffer(urlObj, contentType, buf) {
+    if (!buf || buf.length === 0 || buf.length > OFFLINE_CACHE_MAX_ASSET_BYTES) return;
+    const rootDir = ensureOfflineDirs();
+    if (!rootDir) return;
+    const pathname = urlObj.pathname || '/';
+    const exactKey = pathname + (urlObj.search || '');
+    const fileName = hashOfflineKey(exactKey) + '.bin';
+    try {
+      fs.writeFileSync(path.join(rootDir, 'assets', fileName), buf);
+      const m = loadOfflineManifest();
+      m.assets[exactKey] = {
+        file: fileName,
+        contentType: String(contentType || 'application/octet-stream'),
+        pathname,
+        size: buf.length,
+        updatedAt: Date.now()
+      };
+      m.byPath[pathname] = exactKey;
+      saveOfflineManifest();
+    } catch (_) {}
+  }
+
+  function cacheApiPayload(slot, rawText) {
+    if (!slot || !rawText) return;
+    try {
+      let parsed = JSON.parse(rawText);
+      if (slot === 'user_me') {
+        parsed = sanitizeUserMePayload(parsed);
+      }
+      if (!parsed || typeof parsed !== 'object') return;
+      const m = loadOfflineManifest();
+      m.api[slot] = parsed;
+      saveOfflineManifest();
+    } catch (_) {}
+  }
+
+  function notifyWindowsOfflineChanged() {
+    if (!BrowserWindow || typeof BrowserWindow.getAllWindows !== 'function') return;
+    const payload = getOfflineStatusSnapshot();
+    try {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win && win.webContents && typeof win.webContents.send === 'function') {
+          win.webContents.send('twfoxtetrio-offline-changed', payload);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function getOfflineStatusSnapshot() {
+    const m = loadOfflineManifest();
+    return {
+      ok: true,
+      offlineMode: offlineState.offlineMode,
+      bootedOffline: offlineState.bootedOffline,
+      hasCache: hasOfflineBootCache(),
+      cachedFiles: Object.keys(m.assets || {}).length,
+      cachedAt: Number(m.updatedAt) || 0
+    };
+  }
+
+  function serveOfflineProtocolResponse(method, urlObj) {
+    const headersJson = {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store'
+    };
+    const pathname = urlObj.pathname || '/';
+    if (pathname.startsWith('/api/')) {
+      const apiRes = buildOfflineApiPayload(method, pathname);
+      return new ResponseCtor(JSON.stringify(apiRes.body), {
+        status: apiRes.status,
+        headers: headersJson
+      });
+    }
+    if (pathname.startsWith('/ribbon')) {
+      return new ResponseCtor('Offline mode', {
+        status: 503,
+        headers: { 'content-type': 'text/plain; charset=utf-8' }
+      });
+    }
+    const found = findCachedAssetEntry(urlObj);
+    if (found) {
+      try {
+        const buf = fs.readFileSync(found.filePath);
+        return new ResponseCtor(buf, {
+          status: 200,
+          headers: {
+            'content-type': found.entry.contentType || 'application/octet-stream',
+            'cache-control': 'no-store'
+          }
+        });
+      } catch (_) {}
+    }
+    return new ResponseCtor('', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  }
+
+  async function handleTetrioHttpsRequest(request) {
+    const netFetch = (net && typeof net.fetch === 'function') ? net.fetch.bind(net) : null;
+    let urlObj;
+    try {
+      urlObj = new URL(String((request && request.url) || ''));
+    } catch (_) {
+      return netFetch ? netFetch(request, { bypassCustomProtocolHandlers: true }) : new ResponseCtor('', { status: 400 });
+    }
+
+    if (urlObj.hostname !== 'tetr.io') {
+      return netFetch ? netFetch(request, { bypassCustomProtocolHandlers: true }) : new ResponseCtor('', { status: 502 });
+    }
+
+    const method = String((request && request.method) || 'GET').toUpperCase();
+    const pathname = urlObj.pathname || '/';
+
+    if (offlineState.offlineMode) {
+      return serveOfflineProtocolResponse(method, urlObj);
+    }
+
+    try {
+      const res = await netFetch(request, { bypassCustomProtocolHandlers: true });
+      if (res && res.ok && method === 'GET' && typeof res.clone === 'function') {
+        const hasRange =
+          request && request.headers && typeof request.headers.get === 'function' && Boolean(request.headers.get('range'));
+        const apiSlot = getCacheableApiSlot(pathname);
+        if (apiSlot) {
+          const clonedApi = res.clone();
+          Promise.resolve(clonedApi.text())
+            .then((txt) => cacheApiPayload(apiSlot, txt))
+            .catch(() => {});
+        } else if (!hasRange && isCacheableTetrioAssetPath(pathname)) {
+          const contentType =
+            res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : 'application/octet-stream';
+          const clonedAsset = res.clone();
+          Promise.resolve(clonedAsset.arrayBuffer())
+            .then((ab) => cacheAssetBuffer(urlObj, contentType, Buffer.from(ab)))
+            .catch(() => {});
+        }
+      }
+      return res;
+    } catch (err) {
+      if (!hasOfflineBootCache()) {
+        throw err;
+      }
+      const prevMode = offlineState.offlineMode;
+      offlineState.offlineMode = true;
+      if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        offlineState.bootedOffline = true;
+      }
+      if (!prevMode) {
+        notifyWindowsOfflineChanged();
+      }
+      return serveOfflineProtocolResponse(method, urlObj);
+    }
+  }
+
+  d.handleTetrioHttpsRequest = handleTetrioHttpsRequest;
+
+  function registerOfflineProtocol() {
+    if (offlineState.handlerRegistered) return;
+    if (!session || !session.defaultSession || !session.defaultSession.protocol || typeof session.defaultSession.protocol.handle !== 'function') {
+      return;
+    }
+    if (!net || typeof net.fetch !== 'function' || !ResponseCtor) return;
+    offlineState.handlerRegistered = true;
+    session.defaultSession.protocol.handle('https', handleTetrioHttpsRequest);
+  }
+
+  if (app && typeof app.isReady === 'function' && app.isReady()) {
+    registerOfflineProtocol();
+  } else if (app && typeof app.whenReady === 'function') {
+    Promise.resolve(app.whenReady())
+      .then(() => registerOfflineProtocol())
+      .catch(() => {});
+  } else if (session && net) {
+    registerOfflineProtocol();
+  }
+
+  function probeLiveWifi() {
+    return new Promise((resolve) => {
+      try {
+        const req = https.get(
+          'https://tetr.io/api/server/environment',
+          {
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': 'twfoxtetrio-desktop',
+              'Cache-Control': 'no-cache'
+            }
+          },
+          (res) => {
+            const status = Number(res && res.statusCode) || 0;
+            if (res && typeof res.resume === 'function') res.resume();
+            resolve({ online: status >= 200 && status < 500, status });
+          }
+        );
+        req.on('error', () => resolve({ online: false, status: 0 }));
+        if (typeof req.setTimeout === 'function') {
+          req.setTimeout(4500, () => {
+            try { req.destroy(); } catch (_) {}
+            resolve({ online: false, status: 0 });
+          });
+        }
+      } catch (_) {
+        resolve({ online: false, status: 0 });
+      }
+    });
+  }
+
+  ipcMain.handle('twfoxtetrio-offline-status', () => getOfflineStatusSnapshot());
+
+  ipcMain.handle('twfoxtetrio-check-wifi', async () => {
+    const probe = await probeLiveWifi();
+    return Object.assign({}, getOfflineStatusSnapshot(), { online: probe.online, status: probe.status });
+  });
+
+  ipcMain.handle('twfoxtetrio-reconnect-online', async (ev, opts) => {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (!o.force) {
+      const probe = await probeLiveWifi();
+      if (!probe.online) {
+        return Object.assign({}, getOfflineStatusSnapshot(), {
+          ok: false,
+          online: false,
+          error: 'No WiFi connection'
+        });
+      }
+    }
+    offlineState.offlineMode = false;
+    offlineState.bootedOffline = false;
+    notifyWindowsOfflineChanged();
+    const targetWin =
+      d.targetWindow ||
+      (ev && ev.sender && BrowserWindow && typeof BrowserWindow.fromWebContents === 'function'
+        ? BrowserWindow.fromWebContents(ev.sender)
+        : null) ||
+      (BrowserWindow && typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows()[0] : null);
+    if (targetWin && typeof targetWin.loadURL === 'function') {
+      try {
+        targetWin.loadURL('https://tetr.io/');
+      } catch (_) {}
+    }
+    return Object.assign({}, getOfflineStatusSnapshot(), { ok: true, online: true });
+  });
+
+  ipcMain.handle('twfoxtetrio-enter-offline', async (ev) => {
+    if (!hasOfflineBootCache()) {
+      return Object.assign({}, getOfflineStatusSnapshot(), {
+        ok: false,
+        error: 'Offline cache is empty — open TETR.IO once with internet first'
+      });
+    }
+    offlineState.offlineMode = true;
+    offlineState.bootedOffline = true;
+    notifyWindowsOfflineChanged();
+    const targetWin =
+      d.targetWindow ||
+      (ev && ev.sender && BrowserWindow && typeof BrowserWindow.fromWebContents === 'function'
+        ? BrowserWindow.fromWebContents(ev.sender)
+        : null) ||
+      (BrowserWindow && typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows()[0] : null);
+    if (targetWin && typeof targetWin.loadURL === 'function') {
+      try {
+        targetWin.loadURL('https://tetr.io/');
+      } catch (_) {}
+    }
+    return Object.assign({}, getOfflineStatusSnapshot(), { ok: true });
+  });
 
   function buildWindowsUpdaterPs1() {
     return [
@@ -1103,7 +1595,7 @@ function buildMainSnippet() {
     '  try {',
     '    if (global.__TWFOX_MAIN_IPC_READY__) return;',
     '    global.__TWFOX_MAIN_IPC_READY__ = true;',
-    "    const { ipcMain, app, shell } = require('electron');",
+    "    const { ipcMain, app, shell, session, net, BrowserWindow } = require('electron');",
     '    let origFs;',
     "    try { origFs = require('original-fs'); } catch (_) { origFs = require('fs'); }",
     '    ' + registerTwfoxMainIpc.toString(),
@@ -1111,7 +1603,11 @@ function buildMainSnippet() {
     '      ipcMain,',
     '      app,',
     '      shell,',
+    '      session,',
+    '      net,',
+    '      BrowserWindow,',
     "      https: require('https'),",
+    "      crypto: require('crypto'),",
     '      fs: origFs,',
     "      path: require('path'),",
     "      cp: require('child_process'),",

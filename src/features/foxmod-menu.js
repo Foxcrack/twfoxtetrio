@@ -2871,6 +2871,13 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
     }
 
     function openMultiRequest() {
+      const offlineApi = root.__TWFOX_OFFLINE__;
+      if (offlineApi && typeof offlineApi.isOffline === 'function' && offlineApi.isOffline()) {
+        if (typeof offlineApi.showBlockedToast === 'function') {
+          offlineApi.showBlockedToast();
+        }
+        return;
+      }
       ensureNativeScrollers();
       if (!multiRequestEl) return;
       resetMultiRequestModalView(false);
@@ -6363,6 +6370,11 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
 
         async function loadCatalogIfNeeded(force) {
           if (!assetsApi) return;
+          const offlineApi = root.__TWFOX_OFFLINE__;
+          if (offlineApi && typeof offlineApi.isOffline === 'function' && offlineApi.isOffline()) {
+            exploreStatusEl.textContent = 'Offline mode — use DOWNLOADED or BACKGROUND / LOCAL tabs.';
+            return;
+          }
           if (!force && catalogRequested) {
             renderExploreList();
             return;

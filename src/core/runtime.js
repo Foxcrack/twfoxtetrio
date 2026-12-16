@@ -1151,7 +1151,7 @@
   }
 
   const api = {
-    version: '0.6.24',
+    version: '0.6.25',
     getState() {
       refreshSelfUsername();
       return {

@@ -118,7 +118,7 @@
     return '';
   }
 
-  const installedVersion = String(api.version || '0.6.24')
+  const installedVersion = String(api.version || '0.6.25')
     .trim()
     .replace(/^v/i, '');
 
@@ -195,6 +195,15 @@
   }
 
   async function startSelfUpdate() {
+    const offlineApi = root.__TWFOX_OFFLINE__;
+    if (offlineApi && typeof offlineApi.isOffline === 'function' && offlineApi.isOffline()) {
+      const msg = tr('Offline mode — check WiFi to check updates');
+      state.status = 'error';
+      state.error = msg;
+      state.message = msg;
+      emit();
+      return { ok: false, error: msg };
+    }
     if (!canSelfUpdate()) {
       openDownloadPage();
       return { ok: false, fallback: 'browser' };
@@ -414,6 +423,15 @@
 
   async function checkForUpdates(opts) {
     if (inFlightCheck) return inFlightCheck;
+    const offlineApi = root.__TWFOX_OFFLINE__;
+    if (offlineApi && typeof offlineApi.isOffline === 'function' && offlineApi.isOffline()) {
+      state.checking = false;
+      state.status = 'error';
+      state.error = tr('Offline mode — check WiFi to check updates');
+      state.message = state.error;
+      emit();
+      return getState();
+    }
     const options = opts && typeof opts === 'object' ? opts : {};
     const notify = options.notify !== false;
     const force = Boolean(options.force);

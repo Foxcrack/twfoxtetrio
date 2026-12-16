@@ -433,3 +433,179 @@ test('Linux installer resolves distro, wrapper script, Flatpak, extracted AppIma
     false
   );
 });
+
+test('registerTwfoxMainIpc offline protocol caches TETR.IO assets online and serves Solo & Config offline', async () => {
+  const { PassThrough } = require('node:stream');
+  const { registerTwfoxMainIpc, injectModIntoMain } = require('../scripts/install');
+
+  const snippet = injectModIntoMain('app.on("ready", () => {});');
+  assert.doesNotThrow(() => new Function('app', snippet));
+  assert.ok(snippet.includes('twfoxtetrio-check-wifi'));
+  assert.ok(snippet.includes('twfoxtetrio-offline-status'));
+
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-offline-'));
+  try {
+    const handlers = new Map();
+    let protocolHandler = null;
+    let onlineNet = true;
+    let wifiProbeOnline = false;
+    const loadedUrls = [];
+    const sentEvents = [];
+
+    const mockDeps = {
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: {
+        getPath: () => tmpCache,
+        isReady: () => true
+      },
+      session: {
+        defaultSession: {
+          protocol: {
+            handle(scheme, fn) {
+              assert.equal(scheme, 'https');
+              protocolHandler = fn;
+            }
+          }
+        }
+      },
+      net: {
+        async fetch(req) {
+          const url = typeof req === 'string' ? req : req.url;
+          if (!onlineNet) {
+            throw new Error('net::ERR_INTERNET_DISCONNECTED');
+          }
+          if (url === 'https://tetr.io/') {
+            return new Response('<html><title>TETR.IO</title></html>', {
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' }
+            });
+          }
+          if (url === 'https://tetr.io/api/server/environment') {
+            return new Response(
+              JSON.stringify({ success: true, signature: { version: 1, client: { build: { id: 'build-42' } } } }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          if (url === 'https://tetr.io/api/users/me') {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                token: 'top-secret',
+                user: { _id: 'u1', username: 'TWFOXCRACK', email: 'private@test.com', role: 'user' }
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          if (url === 'https://other.example/ping') {
+            return new Response('pong', { status: 200, headers: { 'content-type': 'text/plain' } });
+          }
+          return new Response('', { status: 404 });
+        }
+      },
+      BrowserWindow: {
+        getAllWindows: () => [
+          {
+            webContents: {
+              send: (ch, payload) => sentEvents.push({ ch, payload })
+            },
+            loadURL: (u) => loadedUrls.push(u)
+          }
+        ],
+        fromWebContents: () => null
+      },
+      https: {
+        get(url, _opts, cb) {
+          const res = new PassThrough();
+          queueMicrotask(() => {
+            if (!wifiProbeOnline) {
+              reqObj.emitError(new Error('ENOTFOUND'));
+              return;
+            }
+            res.statusCode = 200;
+            res.headers = { 'content-type': 'application/json' };
+            cb(res);
+            res.end('{"success":true}');
+          });
+          const errCbs = [];
+          const reqObj = {
+            on(ev, fn) {
+              if (ev === 'error') errCbs.push(fn);
+            },
+            emitError(err) {
+              errCbs.forEach((fn) => fn(err));
+            },
+            setTimeout() {},
+            destroy() {}
+          };
+          return reqObj;
+        }
+      },
+      crypto: require('node:crypto'),
+      fs,
+      path,
+      offlineCacheDir: tmpCache
+    };
+
+    registerTwfoxMainIpc(mockDeps);
+    assert.ok(protocolHandler, 'https protocol handler must register when app is ready');
+
+    // Non-tetr.io traffic passes through untouched
+    const extRes = await protocolHandler(new Request('https://other.example/ping'));
+    assert.equal(await extRes.text(), 'pong');
+
+    // Online requests warm the disk cache asynchronously
+    const homeRes = await protocolHandler(new Request('https://tetr.io/'));
+    assert.equal(homeRes.status, 200);
+    await homeRes.text();
+
+    const envRes = await protocolHandler(new Request('https://tetr.io/api/server/environment'));
+    await envRes.text();
+    const meRes = await protocolHandler(new Request('https://tetr.io/api/users/me'));
+    await meRes.text();
+    await new Promise((r) => setTimeout(r, 25));
+
+    const preStatus = await handlers.get('twfoxtetrio-offline-status')();
+    assert.equal(preStatus.hasCache, true);
+    assert.equal(preStatus.offlineMode, false);
+
+    // Drop network -> serves cached assets + sanitized /api/users/me + Solo mocks
+    onlineNet = false;
+    const offHome = await protocolHandler(new Request('https://tetr.io/'));
+    assert.equal(offHome.status, 200);
+    assert.ok((await offHome.text()).includes('TETR.IO'));
+
+    const offStatus = await handlers.get('twfoxtetrio-offline-status')();
+    assert.equal(offStatus.offlineMode, true);
+    assert.equal(offStatus.bootedOffline, true);
+
+    const offMe = await protocolHandler(new Request('https://tetr.io/api/users/me'));
+    const offMeJson = await offMe.json();
+    assert.equal(offMeJson.user.username, 'TWFOXCRACK');
+    assert.equal(offMeJson.user.email, undefined);
+    assert.equal(offMeJson.token, undefined);
+
+    const offAnchor = await protocolHandler(new Request('https://tetr.io/api/games/anchor', { method: 'POST' }));
+    assert.equal((await offAnchor.json()).success, true);
+
+    const offRibbon = await protocolHandler(new Request('https://tetr.io/api/server/ribbon'));
+    assert.equal((await offRibbon.json()).success, false);
+
+    // Check WiFi while down -> false; fail reconnect-online
+    const wifiDown = await handlers.get('twfoxtetrio-check-wifi')();
+    assert.equal(wifiDown.online, false);
+    const failedReconnect = await handlers.get('twfoxtetrio-reconnect-online')(null, {});
+    assert.equal(failedReconnect.ok, false);
+
+    // Restore WiFi -> probe succeeds -> reconnect-online resets mode & loads https://tetr.io/
+    wifiProbeOnline = true;
+    const wifiUp = await handlers.get('twfoxtetrio-check-wifi')();
+    assert.equal(wifiUp.online, true);
+    const okReconnect = await handlers.get('twfoxtetrio-reconnect-online')(null, {});
+    assert.equal(okReconnect.ok, true);
+    assert.equal(okReconnect.offlineMode, false);
+    assert.equal(loadedUrls.includes('https://tetr.io/'), true);
+    assert.ok(sentEvents.some((e) => e.ch === 'twfoxtetrio-offline-changed'));
+  } finally {
+    fs.rmSync(tmpCache, { recursive: true, force: true });
+  }
+});

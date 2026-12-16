@@ -24,6 +24,7 @@ const SOURCE_FILES = [
   'src/features/fox-invite-logic.js',
   'src/features/mod-updater-logic.js',
   'src/features/i18n-logic.js',
+  'src/features/offline-logic.js',
   'src/core/top-hud.js',
   'src/core/runtime.js',
   'src/features/blitz-pb-tracker.js',
@@ -38,6 +39,7 @@ const SOURCE_FILES = [
   'src/features/zen-race.js',
   'src/features/fox-paw-badge.js',
   'src/features/mod-updater.js',
+  'src/features/offline-mode.js',
   'src/features/i18n-global.js'
 ];
 

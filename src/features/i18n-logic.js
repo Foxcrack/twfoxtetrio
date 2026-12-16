@@ -546,7 +546,21 @@
     'floor': 'piso',
     'waiting for runners...': 'esperando a los demás corredores...',
     'busy': 'ocupado',
-    'in tl': 'en liga'
+    'in tl': 'en liga',
+    'offline mode · solo & config': 'modo sin conexión · solo y ajustes',
+    'check wifi connection': 'comprobar conexión wifi',
+    'checking wifi...': 'comprobando wifi...',
+    'no wifi signal': 'sin señal wifi',
+    'wifi connection restored': '¡conexión wifi restaurada!',
+    'reconnect online': 'reconectar en línea',
+    'dismiss': 'ocultar',
+    'no wifi': 'sin wifi',
+    'offline mode: solo & config only': 'modo sin conexión: solo modos individuales y ajustes',
+    'play offline (solo & config)': 'jugar sin conexión (solo y ajustes)',
+    'open tetr.io once with internet to enable offline mode.': 'abre tetr.io una vez con internet para activar el modo sin conexión.',
+    'no internet connection. play local solo & config offline or check wifi.': 'sin conexión a internet. juega en solitario y ajustes o comprueba el wifi.',
+    'offline mode — use downloaded or background / local tabs.': 'modo sin conexión — usa las pestañas descargados o fondo / local.',
+    'offline mode — check wifi to check updates': 'modo sin conexión — comprueba el wifi para buscar actualizaciones'
   };
 
   function applyCasePattern(source, translated) {
