@@ -787,6 +787,14 @@ test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and 
     const meBuf = Buffer.from(await offMe.arrayBuffer());
     assert.ok(meBuf.toString('utf8').includes('OFFLINE-FOX'));
     assert.ok(encodeMsgpack({ ok: true }).length > 0);
+
+    // Uncached /about/homebanner.html & /about/patchnotes/notes.json return non-empty 200 so homebanner loader finishes offline
+    const offBanner = await protocolHandler(new Request('https://tetr.io/about/homebanner.html'));
+    assert.equal(offBanner.status, 200);
+    assert.ok((await offBanner.text()).length > 0);
+    const offNotes = await protocolHandler(new Request('https://tetr.io/about/patchnotes/notes.json'));
+    assert.equal(offNotes.status, 200);
+    assert.equal(await offNotes.text(), '{}');
   } finally {
     fs.rmSync(tmpAssetsOnly, { recursive: true, force: true });
   }

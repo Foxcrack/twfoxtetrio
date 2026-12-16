@@ -455,7 +455,8 @@ function registerTwfoxMainIpc(deps) {
       p.startsWith('/css/') ||
       p.startsWith('/res/') ||
       p.startsWith('/sfx/') ||
-      p.startsWith('/fonts/')
+      p.startsWith('/fonts/') ||
+      p.startsWith('/about/')
     );
   }
 
@@ -868,6 +869,24 @@ function registerTwfoxMainIpc(deps) {
           }
         });
       } catch (_) {}
+    }
+    if (pathname === '/about/homebanner.html') {
+      return new ResponseCtor('<!-- offline -->', {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store'
+        }
+      });
+    }
+    if (pathname === '/about/patchnotes/notes.json') {
+      return new ResponseCtor('{}', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store'
+        }
+      });
     }
     return new ResponseCtor('', {
       status: 404,

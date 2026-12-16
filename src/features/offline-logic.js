@@ -227,7 +227,8 @@
       pathname.startsWith('/css/') ||
       pathname.startsWith('/res/') ||
       pathname.startsWith('/sfx/') ||
-      pathname.startsWith('/fonts/')
+      pathname.startsWith('/fonts/') ||
+      pathname.startsWith('/about/')
     );
   }
 

@@ -11,6 +11,8 @@ test('isCacheableTetrioAsset and isCacheableTetrioApi classify TETR.IO URLs safe
   assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/css/tetrio.css?hv=123'), true);
   assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/res/favicon.ico'), true);
   assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/sfx/tetrio.ogg.rsd'), true);
+  assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/about/homebanner.html'), true);
+  assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/about/patchnotes/notes.json'), true);
   assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/api/server/environment'), false);
   assert.equal(logic.isCacheableTetrioAsset('https://tetr.io/ribbon/1'), false);
   assert.equal(logic.isCacheableTetrioAsset('https://ch.tetr.io/js/tetrio.js'), false);
