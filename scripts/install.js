@@ -869,13 +869,26 @@ function registerTwfoxMainIpc(deps) {
       '$cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json',
       "$isEs = ($cfg.locale -eq 'es')",
       "$targetVer = if ($cfg.targetVersion) { ' v' + [string]$cfg.targetVersion } else { '' }",
+      "$logPath = if ($cfg.logPath) { [string]$cfg.logPath } else { Join-Path ([string]$cfg.workDir) 'updater.log' }",
+      '',
+      'function Tr([string]$es, [string]$en) {',
+      '  if ($isEs) { return $es }',
+      '  return $en',
+      '}',
+      'function Write-Log([string]$line) {',
+      '  try {',
+      '    $ts = [DateTime]::Now.ToString("yyyy-MM-dd HH:mm:ss.fff")',
+      '    [System.IO.File]::AppendAllText($logPath, "[$ts] $line`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+      '  } catch {}',
+      '}',
+      'Write-Log "Updater starting (PID=$PID, config=$ConfigPath)"',
       '',
       'Add-Type -AssemblyName System.Windows.Forms',
       'Add-Type -AssemblyName System.Drawing',
       '[System.Windows.Forms.Application]::EnableVisualStyles()',
       '',
       '$form = New-Object System.Windows.Forms.Form',
-      "$form.Text = if ($isEs) { 'Actualizador FOXMOD' } else { 'FOXMOD Updater' }",
+      "$form.Text = Tr 'Actualizador FOXMOD' 'FOXMOD Updater'",
       '$form.Size = New-Object System.Drawing.Size(468, 242)',
       "$form.StartPosition = 'CenterScreen'",
       "$form.FormBorderStyle = 'FixedDialog'",
@@ -890,7 +903,7 @@ function registerTwfoxMainIpc(deps) {
       '$titleLabel.Size = New-Object System.Drawing.Size(350, 28)',
       "$titleLabel.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)",
       '$titleLabel.ForeColor = [System.Drawing.Color]::FromArgb(255, 123, 28)',
-      '$titleLabel.Text = if ($isEs) { "ACTUALIZADOR FOXMOD$targetVer" } else { "FOXMOD UPDATER$targetVer" }',
+      '$titleLabel.Text = Tr "ACTUALIZADOR FOXMOD$targetVer" "FOXMOD UPDATER$targetVer"',
       '$form.Controls.Add($titleLabel)',
       '',
       '$pctLabel = New-Object System.Windows.Forms.Label',
@@ -907,7 +920,7 @@ function registerTwfoxMainIpc(deps) {
       '$statusLabel.Size = New-Object System.Drawing.Size(416, 40)',
       "$statusLabel.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)",
       '$statusLabel.ForeColor = [System.Drawing.Color]::FromArgb(214, 200, 224)',
-      "$statusLabel.Text = if ($isEs) { 'Esperando a que TETR.IO se cierre...' } else { 'Waiting for TETR.IO to close...' }",
+      "$statusLabel.Text = Tr 'Cerrando TETR.IO Desktop...' 'Closing TETR.IO Desktop...'",
       '$form.Controls.Add($statusLabel)',
       '',
       '$trackPanel = New-Object System.Windows.Forms.Panel',
@@ -944,14 +957,14 @@ function registerTwfoxMainIpc(deps) {
       '$openBtn.FlatAppearance.BorderSize = 0',
       '$openBtn.BackColor = [System.Drawing.Color]::FromArgb(255, 123, 28)',
       '$openBtn.ForeColor = [System.Drawing.Color]::FromArgb(26, 14, 8)',
-      "$openBtn.Text = if ($isEs) { 'Abrir TETR.IO' } else { 'Open TETR.IO' }",
+      "$openBtn.Text = Tr 'Abrir TETR.IO' 'Open TETR.IO'",
       '$openBtn.Visible = $false',
       '$openBtn.Enabled = $false',
       '$form.Controls.Add($openBtn)',
       '',
       '$sync = [hashtable]::Synchronized(@{',
       '  Percent = 2',
-      "  Status = $statusLabel.Text",
+      '  Status = $statusLabel.Text',
       '  Done = $false',
       '  Success = $false',
       "  Error = ''",
@@ -962,26 +975,46 @@ function registerTwfoxMainIpc(deps) {
       '  param($cfg, $sync)',
       "  $ErrorActionPreference = 'Stop'",
       "  $isEs = ($cfg.locale -eq 'es')",
+      "  $logPath = if ($cfg.logPath) { [string]$cfg.logPath } else { Join-Path ([string]$cfg.workDir) 'updater.log' }",
+      '  function Tr([string]$es, [string]$en) {',
+      '    if ($isEs) { return $es }',
+      '    return $en',
+      '  }',
+      '  function Write-WorkerLog([string]$line) {',
+      '    try {',
+      '      $ts = [DateTime]::Now.ToString("yyyy-MM-dd HH:mm:ss.fff")',
+      '      [System.IO.File]::AppendAllText($logPath, "[$ts] $line`r`n", (New-Object System.Text.UTF8Encoding($false)))',
+      '    } catch {}',
+      '  }',
       '  function Set-Step([int]$pct, [string]$msg) {',
       '    $sync.Percent = [Math]::Max(0, [Math]::Min(100, $pct))',
       '    $sync.Status = $msg',
+      '    Write-WorkerLog "[$pct%] $msg"',
       '  }',
       '  try {',
       '    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
-      '    Set-Step 5 (if ($isEs) { "Cerrando TETR.IO Desktop..." } else { "Closing TETR.IO Desktop..." })',
+      "    Set-Step 5 (Tr 'Cerrando TETR.IO Desktop...' 'Closing TETR.IO Desktop...')",
+      '    Start-Sleep -Milliseconds 400',
       '    $waitLoops = 0',
-      '    while ($waitLoops -lt 60) {',
+      '    while ($waitLoops -lt 40) {',
       "      $procs = @(Get-Process -Name 'TETR.IO' -ErrorAction SilentlyContinue)",
+      '      if ($procs.Count -eq 0 -and $cfg.tetrioPid -gt 0) {',
+      '        $byPid = Get-Process -Id ([int]$cfg.tetrioPid) -ErrorAction SilentlyContinue',
+      '        if ($byPid) { $procs = @($byPid) }',
+      '      }',
       '      if ($procs.Count -eq 0) { break }',
-      '      if ($waitLoops -eq 28 -and $cfg.tetrioPid -gt 0) {',
-      '        try { Stop-Process -Id ([int]$cfg.tetrioPid) -Force -ErrorAction SilentlyContinue } catch {}',
+      '      if ($waitLoops -eq 0) {',
+      '        foreach ($p in $procs) { try { $null = $p.CloseMainWindow() } catch {} }',
+      '      }',
+      '      if ($waitLoops -ge 12) {',
+      '        foreach ($p in $procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }',
       '      }',
       '      Start-Sleep -Milliseconds 250',
       '      $waitLoops += 1',
       '      $waitPct = 5 + [Math]::Min(9, [Math]::Floor($waitLoops / 3))',
-      '      Set-Step $waitPct (if ($isEs) { "Esperando cierre de TETR.IO..." } else { "Waiting for TETR.IO exit..." })',
+      "      Set-Step $waitPct (Tr 'Esperando cierre de TETR.IO...' 'Waiting for TETR.IO exit...')",
       '    }',
-      '    Start-Sleep -Milliseconds 250',
+      '    Start-Sleep -Milliseconds 350',
       '',
       '    $rawBase = [string]$cfg.rawBase',
       "    if (-not $rawBase.StartsWith('https://raw.githubusercontent.com/Foxcrack/twfoxtetrio/')) {",
@@ -1008,18 +1041,18 @@ function registerTwfoxMainIpc(deps) {
       '      return $content',
       '    }',
       '',
-      '    Set-Step 16 (if ($isEs) { "Descargando manifiesto de FOXMOD..." } else { "Downloading FOXMOD manifest..." })',
+      "    Set-Step 16 (Tr 'Descargando manifiesto de FOXMOD...' 'Downloading FOXMOD manifest...')",
       "    $pkgJson = (Fetch-ToFile 'package.json') | ConvertFrom-Json",
       "    $remoteVer = ([string]$pkgJson.version).Trim() -replace '^v', ''",
       "    if (-not $remoteVer) { $remoteVer = [string]$cfg.targetVersion }",
       "    $buildJs = Fetch-ToFile 'scripts/build.js'",
       "    $null = Fetch-ToFile 'scripts/asar.js'",
       "    $null = Fetch-ToFile 'scripts/install.js'",
-      '    Set-Step 22 (if ($isEs) { "Preparando archivos v$remoteVer..." } else { "Preparing v$remoteVer files..." })',
+      '    Set-Step 22 (Tr "Preparando archivos v$remoteVer..." "Preparing v$remoteVer files...")',
       '',
       "    $listMatch = [regex]::Match($buildJs, 'const\\s+SOURCE_FILES\\s*=\\s*(\\[[\\s\\S]*?\\])\\s*;')",
       "    if (-not $listMatch.Success) { throw 'Could not parse SOURCE_FILES from build.js' }",
-      "    $srcFiles = New-Object System.Collections.Generic.List[string]",
+      '    $srcFiles = New-Object System.Collections.Generic.List[string]',
       "    foreach ($m in [regex]::Matches($listMatch.Groups[1].Value, '(src/[a-zA-Z0-9_/-]+\\.js)')) {",
       '      $rel = $m.Groups[1].Value',
       "      if ($rel -match '^src/[a-zA-Z0-9_/-]+\\.js$' -and -not $rel.Contains('..')) {",
@@ -1033,11 +1066,11 @@ function registerTwfoxMainIpc(deps) {
       '      $rel = $srcFiles[$i]',
       '      $pct = 22 + [Math]::Floor((56 * ($i + 1)) / $total)',
       '      $shortName = Split-Path -Leaf $rel',
-      '      Set-Step $pct (if ($isEs) { "Descargando ($($i + 1)/$total): $shortName" } else { "Downloading ($($i + 1)/$total): $shortName" })',
+      '      Set-Step $pct (Tr "Descargando ($($i + 1)/$total): $shortName" "Downloading ($($i + 1)/$total): $shortName")',
       '      $null = Fetch-ToFile $rel',
       '    }',
       '',
-      '    Set-Step 82 (if ($isEs) { "Parcheando app.asar de TETR.IO..." } else { "Patching TETR.IO app.asar..." })',
+      "    Set-Step 82 (Tr 'Parcheando app.asar de TETR.IO...' 'Patching TETR.IO app.asar...')",
       '    $nodeBin = $null',
       "    $cmdNode = Get-Command 'node.exe' -ErrorAction SilentlyContinue",
       '    if ($cmdNode -and $cmdNode.Source) { $nodeBin = $cmdNode.Source }',
@@ -1072,7 +1105,7 @@ function registerTwfoxMainIpc(deps) {
       '    $exitCode = $proc.ExitCode',
       '',
       '    if ($exitCode -eq 5) {',
-      '      Set-Step 88 (if ($isEs) { "Solicitando permisos de administrador..." } else { "Requesting administrator permissions..." })',
+      "      Set-Step 88 (Tr 'Solicitando permisos de administrador...' 'Requesting administrator permissions...')",
       '      if ($nodeBin) {',
       '        $uacProc = Start-Process -FilePath $nodeBin -ArgumentList @($installScript, "--path", $asarTarget) -WorkingDirectory $stageDir -Verb RunAs -Wait -PassThru',
       '        $exitCode = $uacProc.ExitCode',
@@ -1093,15 +1126,16 @@ function registerTwfoxMainIpc(deps) {
       '      throw $detail',
       '    }',
       '',
-      '    Set-Step 96 (if ($isEs) { "Limpiando archivos temporales..." } else { "Cleaning up temporary files..." })',
+      "    Set-Step 96 (Tr 'Limpiando archivos temporales...' 'Cleaning up temporary files...')",
       '    try { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}',
       '    $sync.InstalledVersion = $remoteVer',
       '    $sync.Success = $true',
-      '    Set-Step 100 (if ($isEs) { "¡FOXMOD v$remoteVer instalado correctamente!" } else { "FOXMOD v$remoteVer installed successfully!" })',
+      '    Set-Step 100 (Tr "¡FOXMOD v$remoteVer instalado correctamente!" "FOXMOD v$remoteVer installed successfully!")',
       '  } catch {',
       '    $sync.Success = $false',
       '    $sync.Error = [string]$_.Exception.Message',
-      '    $sync.Status = if ($isEs) { "Error al actualizar: " + $sync.Error } else { "Update error: " + $sync.Error }',
+      '    $sync.Status = (Tr "Error al actualizar: " "Update error: ") + $sync.Error',
+      '    Write-WorkerLog ("ERROR: " + $sync.Error)',
       '  } finally {',
       '    $sync.Done = $true',
       '  }',
@@ -1150,6 +1184,12 @@ function registerTwfoxMainIpc(deps) {
       '  }',
       '})',
       '',
+      '$form.Add_Shown({',
+      '  try {',
+      '    $form.Activate()',
+      '    $form.BringToFront()',
+      '  } catch {}',
+      '})',
       '$okBtn.Add_Click({ $form.Close() })',
       '$openBtn.Add_Click({',
       '  try {',
@@ -1163,6 +1203,12 @@ function registerTwfoxMainIpc(deps) {
       '  try { $timer.Stop(); $timer.Dispose() } catch {}',
       '})',
       '$timer.Start()',
+      'if ($cfg.startedFlagPath) {',
+      '  try {',
+      '    [System.IO.File]::WriteAllText([string]$cfg.startedFlagPath, [string]$PID, (New-Object System.Text.UTF8Encoding($false)))',
+      '    Write-Log "Wrote startedFlagPath: $($cfg.startedFlagPath)"',
+      '  } catch {}',
+      '}',
       '$null = $form.ShowDialog()'
     ].join('\r\n');
   }
@@ -1239,6 +1285,10 @@ function registerTwfoxMainIpc(deps) {
 
       fs.mkdirSync(workDir, { recursive: true });
       const cfgPath = path.join(workDir, 'twfox-updater-config.json');
+      const startedFlagPath = path.join(workDir, 'updater-started.flag');
+      const logPath = path.join(workDir, 'updater.log');
+      try { if (fs.existsSync(startedFlagPath)) fs.unlinkSync(startedFlagPath); } catch (_) {}
+
       const cfgObj = {
         asarPath,
         exePath,
@@ -1246,21 +1296,64 @@ function registerTwfoxMainIpc(deps) {
         locale,
         targetVersion,
         workDir,
+        startedFlagPath,
+        logPath,
         rawBase: SELF_UPDATE_RAW_BASE
       };
       fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), 'utf8');
 
       let scriptPath = '';
+      let launcherPath = '';
       if (platform === 'win32') {
         scriptPath = path.join(workDir, 'twfox-updater.ps1');
         const ps1Content = '\uFEFF' + buildWindowsUpdaterPs1();
         fs.writeFileSync(scriptPath, ps1Content, 'utf8');
+
+        const sysRoot = (processRef && processRef.env && processRef.env.SystemRoot) || 'C:\\Windows';
+        const psExe = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        const cmdExe = (processRef && processRef.env && processRef.env.ComSpec) || 'cmd.exe';
+
+        launcherPath = path.join(workDir, 'FOXMOD-Updater.cmd');
+        const cmdBody = [
+          '@echo off',
+          '"' + psExe + '" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + scriptPath + '" -ConfigPath "' + cfgPath + '"'
+        ].join('\r\n') + '\r\n';
+        fs.writeFileSync(launcherPath, cmdBody, 'utf8');
+        if (exePath) {
+          try {
+            const sidecarCmd = path.join(path.dirname(exePath), 'FOXMOD-Updater.cmd');
+            fs.writeFileSync(sidecarCmd, cmdBody, 'utf8');
+          } catch (_) {}
+        }
+
         const child = cp.spawn(
-          'powershell.exe',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', scriptPath, '-ConfigPath', cfgPath],
+          cmdExe,
+          ['/d', '/c', 'start', '""', '/min', psExe, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', scriptPath, '-ConfigPath', cfgPath],
           { detached: true, stdio: 'ignore', windowsHide: true }
         );
         if (child && typeof child.unref === 'function') child.unref();
+
+        if (!d.skipHandshake) {
+          const timeoutMs = Number(d.handshakeTimeoutMs) > 0 ? Number(d.handshakeTimeoutMs) : 4500;
+          const startedAt = Date.now();
+          let started = fs.existsSync(startedFlagPath);
+          while (!started && (Date.now() - startedAt) < timeoutMs) {
+            await new Promise((r) => setTimeout(r, 80));
+            started = fs.existsSync(startedFlagPath);
+          }
+          if (!started) {
+            return {
+              ok: false,
+              error: 'FOXMOD Updater failed to start. TETR.IO was kept open.',
+              workDir,
+              scriptPath,
+              launcherPath,
+              configPath: cfgPath,
+              startedFlagPath,
+              logPath
+            };
+          }
+        }
       } else {
         scriptPath = path.join(workDir, 'twfox-updater.sh');
         fs.writeFileSync(scriptPath, buildUnixUpdaterSh(), 'utf8');
@@ -1280,11 +1373,11 @@ function registerTwfoxMainIpc(deps) {
             }, 1200);
             if (fTimer && typeof fTimer.unref === 'function') fTimer.unref();
           }
-        }, 250);
+        }, 180);
         if (qTimer && typeof qTimer.unref === 'function') qTimer.unref();
       }
 
-      return { ok: true, workDir, scriptPath, configPath: cfgPath };
+      return { ok: true, workDir, scriptPath, launcherPath, configPath: cfgPath, startedFlagPath, logPath };
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }

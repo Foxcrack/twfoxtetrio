@@ -213,7 +213,7 @@ test('registerTwfoxMainIpc registers twfoxtetrio-fetch with domain allowlist and
   assert.ok(Buffer.from(fetched.base64, 'base64').toString('utf8').includes('9.9.9'));
 });
 
-test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinForms updater script, spawns detached, and quits TETR.IO', async () => {
+test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinForms updater script, spawns detached via cmd start, handshakes before quitting, and refuses quit if updater fails to start', async () => {
   const cp = require('node:child_process');
   const { registerTwfoxMainIpc } = require('../scripts/install');
 
@@ -225,6 +225,35 @@ test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinFor
     fs.writeFileSync(fakeAsar, 'asar');
     fs.writeFileSync(fakeExe, 'exe');
 
+    // Negative handshake test: updater fails to create startedFlagPath -> returns ok:false and never quits TETR.IO
+    const failHandlers = new Map();
+    let failQuitCalled = false;
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => failHandlers.set(ch, fn) },
+      app: { getPath: () => tmpDir },
+      https: {},
+      fs,
+      path,
+      cp: {
+        spawn() {
+          return { unref() {} };
+        }
+      },
+      asarPath: fakeAsar,
+      exePath: fakeExe,
+      tetrioPid: 4242,
+      updaterWorkDir: workDir,
+      handshakeTimeoutMs: 180,
+      processRef: { platform: 'win32', pid: 4242, resourcesPath: tmpDir, execPath: fakeExe, env: process.env },
+      quitApp() { failQuitCalled = true; }
+    });
+    const failRes = await failHandlers.get('twfoxtetrio-self-update-launch')(null, { locale: 'es', targetVersion: '0.6.26' });
+    assert.equal(failRes.ok, false);
+    assert.match(failRes.error, /failed to start/i);
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(failQuitCalled, false, 'TETR.IO must stay open when updater fails startup handshake');
+
+    // Success handshake test
     const handlers = new Map();
     const spawnedCalls = [];
     let unrefCalled = false;
@@ -239,6 +268,7 @@ test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinFor
       cp: {
         spawn(cmd, args, opts) {
           spawnedCalls.push({ cmd, args, opts });
+          fs.writeFileSync(path.join(workDir, 'updater-started.flag'), '1234', 'utf8');
           return { unref() { unrefCalled = true; } };
         }
       },
@@ -246,27 +276,33 @@ test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinFor
       exePath: fakeExe,
       tetrioPid: 4242,
       updaterWorkDir: workDir,
-      processRef: { platform: 'win32', pid: 4242, resourcesPath: tmpDir, execPath: fakeExe },
+      processRef: { platform: 'win32', pid: 4242, resourcesPath: tmpDir, execPath: fakeExe, env: process.env },
       quitApp() { quitCalled = true; }
     });
 
     const launchRes = await handlers.get('twfoxtetrio-self-update-launch')(null, {
       locale: 'es',
-      targetVersion: '0.6.24'
+      targetVersion: '0.6.26'
     });
     assert.equal(launchRes.ok, true);
     assert.equal(spawnedCalls.length, 1);
-    assert.equal(spawnedCalls[0].cmd, 'powershell.exe');
+    assert.match(spawnedCalls[0].cmd, /cmd\.exe$/i);
+    assert.equal(spawnedCalls[0].args.includes('start'), true);
+    assert.equal(spawnedCalls[0].args.some((a) => /powershell\.exe$/i.test(String(a))), true);
     assert.equal(spawnedCalls[0].opts.detached, true);
     assert.equal(spawnedCalls[0].opts.windowsHide, true);
     assert.equal(unrefCalled, true);
+
+    assert.equal(fs.existsSync(launchRes.launcherPath), true, 'FOXMOD-Updater.cmd must be written');
+    assert.equal(fs.existsSync(path.join(tmpDir, 'FOXMOD-Updater.cmd')), true, 'Sidecar FOXMOD-Updater.cmd next to exe');
 
     const cfgWritten = JSON.parse(fs.readFileSync(launchRes.configPath, 'utf8'));
     assert.equal(cfgWritten.asarPath, fakeAsar);
     assert.equal(cfgWritten.exePath, fakeExe);
     assert.equal(cfgWritten.tetrioPid, 4242);
     assert.equal(cfgWritten.locale, 'es');
-    assert.equal(cfgWritten.targetVersion, '0.6.24');
+    assert.equal(cfgWritten.targetVersion, '0.6.26');
+    assert.equal(cfgWritten.startedFlagPath, path.join(workDir, 'updater-started.flag'));
 
     const ps1Raw = fs.readFileSync(launchRes.scriptPath);
     // Must start with UTF-8 BOM so PowerShell 5.1 preserves Spanish accents
@@ -278,15 +314,41 @@ test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinFor
     assert.equal(ps1Text.includes("Text = 'OK'"), true);
     assert.equal(ps1Text.includes('Abrir TETR.IO'), true);
     assert.equal(ps1Text.includes('ELECTRON_RUN_AS_NODE'), true);
+    assert.equal(ps1Text.includes('Set-Step 5 (if'), false, 'Must not pass raw (if...) directly to Set-Step in PS 5.1');
     assert.equal(/Add-Type\s+-TypeDefinition/i.test(ps1Text), false, 'Must not compile inline C#');
 
     if (process.platform === 'win32') {
       const checkCmd = `$e=$null; $t=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile('${launchRes.scriptPath.replace(/'/g, "''")}', [ref]$t, [ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { Write-Error $_.Message }; exit 1 }`;
       cp.execFileSync('powershell.exe', ['-NoProfile', '-Command', checkCmd], { encoding: 'utf8' });
+
+      // Dry-run execution in real PowerShell 5.1 checking WinForms construction, startedFlagPath, and zero Tr/Set-Step cmdlet errors
+      const dryPs1Path = path.join(workDir, 'twfox-updater-dry.ps1');
+      const dryFlagPath = path.join(workDir, 'dry-started.flag');
+      const dryCfgPath = path.join(workDir, 'dry-config.json');
+      fs.writeFileSync(
+        dryCfgPath,
+        JSON.stringify({ ...cfgWritten, rawBase: 'https://127.0.0.1:1/Foxcrack/twfoxtetrio/main/', startedFlagPath: dryFlagPath }, null, 2),
+        'utf8'
+      );
+      const dryPs1Text = ps1Text.replace(
+        '$null = $form.ShowDialog()',
+        'Write-Output ("FORM_READY:" + $form.Text + "|" + $okBtn.Text + "|" + $openBtn.Text); Start-Sleep -Milliseconds 350; Write-Output ("ERR:" + $sync.Error); try { $timer.Stop(); $ps.Stop(); $ps.Dispose(); $rs.Close() } catch {}'
+      );
+      fs.writeFileSync(dryPs1Path, dryPs1Text, 'utf8');
+      const dryOut = cp.spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', dryPs1Path, '-ConfigPath', dryCfgPath],
+        { encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(dryOut.status, 0, dryOut.stderr);
+      assert.ok(dryOut.stdout.includes('FORM_READY:Actualizador FOXMOD|OK|Abrir TETR.IO'), dryOut.stdout);
+      assert.equal(dryOut.stdout.includes("término 'if'"), false, 'Must not hit PS 5.1 if-argument cmdlet error');
+      assert.equal(dryOut.stdout.includes("term 'if'"), false, 'Must not hit PS 5.1 if-argument cmdlet error');
+      assert.equal(fs.existsSync(dryFlagPath), true, 'PS1 dry-run must write startedFlagPath before ShowDialog');
     }
 
-    await new Promise((r) => setTimeout(r, 310));
-    assert.equal(quitCalled, true, 'App should quit cleanly after spawning standalone updater');
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(quitCalled, true, 'App should quit cleanly after updater confirms startup');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
