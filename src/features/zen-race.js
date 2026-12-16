@@ -2210,9 +2210,9 @@ body.twfox-race-spectating #zenithmenu {
         helpers.hideFoxmodScrollersImmediately();
       }
       const socialEl = document.getElementById('social');
-      const socialBg = document.getElementById('social_bg');
-      if (socialEl && socialEl.classList && socialEl.classList.contains('open') && socialBg && typeof socialBg.click === 'function') {
-        socialBg.click();
+      const socialCloseBtn = document.getElementById('social_bg') || document.getElementById('social_back');
+      if (socialEl && socialEl.classList && socialEl.classList.contains('open') && socialCloseBtn && typeof socialCloseBtn.click === 'function') {
+        socialCloseBtn.click();
       }
 
       deactivateDuoCardIfActive();

@@ -118,7 +118,7 @@
     return '';
   }
 
-  const installedVersion = String(api.version || '0.6.23')
+  const installedVersion = String(api.version || '0.6.24')
     .trim()
     .replace(/^v/i, '');
 
@@ -146,7 +146,8 @@
     remoteVersion: null,
     updateAvailable: false,
     checking: false,
-    status: 'idle', // 'idle' | 'checking' | 'up_to_date' | 'available' | 'error'
+    updating: false,
+    status: 'idle', // 'idle' | 'checking' | 'up_to_date' | 'available' | 'updating' | 'error'
     message: '',
     error: null,
     lastCheckedAt: 0,
@@ -189,6 +190,48 @@
     return openExternalUrl(REPO_URL);
   }
 
+  function canSelfUpdate() {
+    return Boolean(root.IS_ELECTRON && root.IPC && typeof root.IPC.invoke === 'function');
+  }
+
+  async function startSelfUpdate() {
+    if (!canSelfUpdate()) {
+      openDownloadPage();
+      return { ok: false, fallback: 'browser' };
+    }
+    if (state.updating) {
+      return { ok: false, reason: 'busy' };
+    }
+    state.updating = true;
+    state.status = 'updating';
+    state.error = null;
+    state.message = 'Closing TETR.IO & opening FOXMOD Updater...';
+    emit();
+
+    try {
+      const res = await root.IPC.invoke('twfoxtetrio-self-update-launch', {
+        locale: getLocale(),
+        targetVersion: state.remoteVersion || ''
+      });
+      if (!res || !res.ok) {
+        const msg = (res && res.error) || 'Failed to launch FOXMOD Updater';
+        throw new Error(msg);
+      }
+      return res;
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      state.updating = false;
+      state.status = 'error';
+      state.error = msg;
+      state.message = msg;
+      emit();
+      if (/no handler registered|unhandled ipc/i.test(msg)) {
+        openDownloadPage();
+      }
+      return { ok: false, error: msg };
+    }
+  }
+
   function resolveToastHost() {
     const doc = root.document;
     if (!doc) return null;
@@ -226,7 +269,9 @@
       titleEl.textContent = tr('FOXMOD UPDATE AVAILABLE');
     }
     if (bodyEl) {
-      if (state.status === 'error' && state.error) {
+      if (state.status === 'updating') {
+        bodyEl.textContent = tr('Closing TETR.IO & opening FOXMOD Updater...');
+      } else if (state.status === 'error' && state.error) {
         bodyEl.textContent = state.error;
       } else if (state.remoteVersion) {
         bodyEl.textContent = tr(
@@ -242,7 +287,11 @@
       laterBtn.textContent = tr(state.status === 'error' ? 'CLOSE' : 'LATER');
     }
     if (downloadBtn) {
-      downloadBtn.textContent = tr('DOWNLOAD');
+      if (canSelfUpdate()) {
+        downloadBtn.textContent = tr(state.updating ? 'UPDATING...' : 'UPDATE NOW');
+      } else {
+        downloadBtn.textContent = tr('DOWNLOAD');
+      }
     }
   }
 
@@ -351,7 +400,11 @@
     });
 
     downloadBtn.addEventListener('click', function () {
-      openDownloadPage();
+      if (canSelfUpdate()) {
+        startSelfUpdate();
+      } else {
+        openDownloadPage();
+      }
     });
 
     renderToastContent(toastEl);
@@ -453,6 +506,8 @@
   internals.modUpdater = {
     getState,
     subscribe,
+    canSelfUpdate,
+    startSelfUpdate,
     checkForUpdates,
     openDownloadPage,
     dismissUpdateToast,

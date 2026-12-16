@@ -5256,9 +5256,9 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
         }
 
         const socialEl = document.getElementById('social');
-        const socialBg = document.getElementById('social_bg');
-        if (socialEl && socialEl.classList && socialEl.classList.contains('open') && socialBg && typeof socialBg.click === 'function') {
-          socialBg.click();
+        const socialCloseBtn = document.getElementById('social_bg') || document.getElementById('social_back');
+        if (socialEl && socialEl.classList && socialEl.classList.contains('open') && socialCloseBtn && typeof socialCloseBtn.click === 'function') {
+          socialCloseBtn.click();
         }
 
         closeMultiRequest();
@@ -6501,6 +6501,13 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
           type: 'button',
           attrs: { 'data-hover': 'tap', 'data-hit': 'click' }
         });
+        const applyUpdateBtn = createEl('button', {
+          id: 'twfoxtetrio-apply-update-btn',
+          className: 'twfox-btn is-sm is-pri hidden',
+          text: 'UPDATE NOW',
+          type: 'button',
+          attrs: { 'data-hover': 'tap', 'data-hit': 'click' }
+        });
         const openRepoBtn = createEl('button', {
           id: 'twfoxtetrio-open-repo-btn',
           className: 'twfox-btn is-sm',
@@ -6516,9 +6523,13 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
 
         function syncUpdaterUi(st) {
           if (!st) return;
-          setClass(updStatusEl, 'is-avail', Boolean(st.updateAvailable));
+          const upd = getUpdater();
+          const selfUpdSupported = Boolean(upd && typeof upd.canSelfUpdate === 'function' && upd.canSelfUpdate());
+          setClass(updStatusEl, 'is-avail', Boolean(st.updateAvailable || st.updating));
           setClass(updStatusEl, 'is-ok', st.status === 'up_to_date');
-          if (st.checking) {
+          if (st.updating || st.status === 'updating') {
+            updStatusEl.textContent = 'Closing TETR.IO & opening FOXMOD Updater...';
+          } else if (st.checking) {
             updStatusEl.textContent = 'Checking for updates...';
           } else if (st.status === 'available' && st.remoteVersion) {
             updStatusEl.textContent = `Update available: v${st.remoteVersion} (installed v${st.installedVersion})`;
@@ -6528,8 +6539,12 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
             updStatusEl.textContent = `Up to date (v${st.installedVersion})`;
           }
 
-          checkBtn.disabled = Boolean(st.checking);
-          setClass(openRepoBtn, 'is-pri', Boolean(st.updateAvailable));
+          checkBtn.disabled = Boolean(st.checking || st.updating);
+          const showApply = Boolean((st.updateAvailable || st.updating) && selfUpdSupported);
+          setClass(applyUpdateBtn, 'hidden', !showApply);
+          applyUpdateBtn.disabled = Boolean(st.updating);
+          applyUpdateBtn.textContent = st.updating ? 'UPDATING...' : 'UPDATE NOW';
+          setClass(openRepoBtn, 'is-pri', Boolean(st.updateAvailable && !selfUpdSupported));
         }
 
         function openRepoDownload(ev) {
@@ -6548,6 +6563,12 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
           const upd = getUpdater();
           if (upd && typeof upd.checkForUpdates === 'function') {
             upd.checkForUpdates({ force: true, notify: true });
+          }
+        });
+        applyUpdateBtn.addEventListener('click', function () {
+          const upd = getUpdater();
+          if (upd && typeof upd.startSelfUpdate === 'function') {
+            upd.startSelfUpdate();
           }
         });
         openRepoBtn.addEventListener('click', openRepoDownload);
@@ -6576,7 +6597,7 @@ body.twfox-in-multi-room .twfox-social-invite-btn {
               updStatusEl,
               repoLinkEl
             ]),
-            createEl('div', { className: 'twfox-updater-actions' }, [checkBtn, openRepoBtn])
+            createEl('div', { className: 'twfox-updater-actions' }, [checkBtn, applyUpdateBtn, openRepoBtn])
           ])
         ]);
       }

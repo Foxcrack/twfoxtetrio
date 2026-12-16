@@ -138,14 +138,19 @@ test('install.js parseArgs supports flags and positional paths (drag-and-drop)',
     parseArgs(['--uninstall', '--path', 'D:\\Games\\TETRIO']),
     { action: 'uninstall', customPath: 'D:\\Games\\TETRIO' }
   );
+  assert.deepEqual(
+    parseArgs(['--skip-running-check', '--path', 'D:\\Games\\TETRIO']),
+    { action: 'install', customPath: 'D:\\Games\\TETRIO', skipRunningCheck: true }
+  );
 });
 
-test('injectModIntoMain adds allowlisted fetch + custom assets IPC without self-updater and stripMainMod removes it cleanly', () => {
+test('injectModIntoMain adds allowlisted fetch, custom assets, and self-updater launcher IPC cleanly', () => {
   const { injectModIntoMain, stripMainMod } = require('../scripts/install');
   const origMain = "const { app, ipcMain } = require('electron');\nipcMain.handle('get-systeminfo', () => ({}));\n";
   const patchedMain = injectModIntoMain(origMain);
   assert.ok(patchedMain.includes('twfoxtetrio-fetch'));
   assert.ok(patchedMain.includes('twfoxtetrio-assets-open-folder'));
+  assert.ok(patchedMain.includes('twfoxtetrio-self-update-launch'));
   assert.equal(patchedMain.includes('twfoxtetrio-get-update-info'), false);
   assert.equal(patchedMain.includes('twfoxtetrio-self-update-apply'), false);
   assert.ok(patchedMain.includes("u.hostname === 'you.have.fail'"));
@@ -191,6 +196,7 @@ test('registerTwfoxMainIpc registers twfoxtetrio-fetch with domain allowlist and
   });
 
   assert.equal(handlers.has('twfoxtetrio-fetch'), true);
+  assert.equal(handlers.has('twfoxtetrio-self-update-launch'), true);
   assert.equal(handlers.has('twfoxtetrio-get-update-info'), false);
   assert.equal(handlers.has('twfoxtetrio-self-update-apply'), false);
 
@@ -205,6 +211,85 @@ test('registerTwfoxMainIpc registers twfoxtetrio-fetch with domain allowlist and
   );
   assert.equal(fetched.ok, true);
   assert.ok(Buffer.from(fetched.base64, 'base64').toString('utf8').includes('9.9.9'));
+});
+
+test('registerTwfoxMainIpc twfoxtetrio-self-update-launch generates valid WinForms updater script, spawns detached, and quits TETR.IO', async () => {
+  const cp = require('node:child_process');
+  const { registerTwfoxMainIpc } = require('../scripts/install');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-selfupd-'));
+  try {
+    const fakeAsar = path.join(tmpDir, 'app.asar');
+    const fakeExe = path.join(tmpDir, 'TETR.IO.exe');
+    const workDir = path.join(tmpDir, 'updater-work');
+    fs.writeFileSync(fakeAsar, 'asar');
+    fs.writeFileSync(fakeExe, 'exe');
+
+    const handlers = new Map();
+    const spawnedCalls = [];
+    let unrefCalled = false;
+    let quitCalled = false;
+
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: { getPath: () => tmpDir },
+      https: {},
+      fs,
+      path,
+      cp: {
+        spawn(cmd, args, opts) {
+          spawnedCalls.push({ cmd, args, opts });
+          return { unref() { unrefCalled = true; } };
+        }
+      },
+      asarPath: fakeAsar,
+      exePath: fakeExe,
+      tetrioPid: 4242,
+      updaterWorkDir: workDir,
+      processRef: { platform: 'win32', pid: 4242, resourcesPath: tmpDir, execPath: fakeExe },
+      quitApp() { quitCalled = true; }
+    });
+
+    const launchRes = await handlers.get('twfoxtetrio-self-update-launch')(null, {
+      locale: 'es',
+      targetVersion: '0.6.24'
+    });
+    assert.equal(launchRes.ok, true);
+    assert.equal(spawnedCalls.length, 1);
+    assert.equal(spawnedCalls[0].cmd, 'powershell.exe');
+    assert.equal(spawnedCalls[0].opts.detached, true);
+    assert.equal(spawnedCalls[0].opts.windowsHide, true);
+    assert.equal(unrefCalled, true);
+
+    const cfgWritten = JSON.parse(fs.readFileSync(launchRes.configPath, 'utf8'));
+    assert.equal(cfgWritten.asarPath, fakeAsar);
+    assert.equal(cfgWritten.exePath, fakeExe);
+    assert.equal(cfgWritten.tetrioPid, 4242);
+    assert.equal(cfgWritten.locale, 'es');
+    assert.equal(cfgWritten.targetVersion, '0.6.24');
+
+    const ps1Raw = fs.readFileSync(launchRes.scriptPath);
+    // Must start with UTF-8 BOM so PowerShell 5.1 preserves Spanish accents
+    assert.equal(ps1Raw[0], 0xef);
+    assert.equal(ps1Raw[1], 0xbb);
+    assert.equal(ps1Raw[2], 0xbf);
+    const ps1Text = ps1Raw.toString('utf8');
+    assert.equal(ps1Text.includes('System.Windows.Forms'), true);
+    assert.equal(ps1Text.includes("Text = 'OK'"), true);
+    assert.equal(ps1Text.includes('Abrir TETR.IO'), true);
+    assert.equal(ps1Text.includes('ELECTRON_RUN_AS_NODE'), true);
+    assert.equal(/Add-Type\s+-TypeDefinition/i.test(ps1Text), false, 'Must not compile inline C#');
+
+    if (process.platform === 'win32') {
+      const checkCmd = `$e=$null; $t=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile('${launchRes.scriptPath.replace(/'/g, "''")}', [ref]$t, [ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { Write-Error $_.Message }; exit 1 }`;
+      cp.execFileSync('powershell.exe', ['-NoProfile', '-Command', checkCmd], { encoding: 'utf8' });
+    }
+
+    await new Promise((r) => setTimeout(r, 310));
+    assert.equal(quitCalled, true, 'App should quit cleanly after spawning standalone updater');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('registerTwfoxMainIpc manages custom assets folder creation, openPath, save, scan, and safe deletion', async () => {

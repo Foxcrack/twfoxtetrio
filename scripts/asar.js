@@ -1,6 +1,11 @@
 'use strict';
 
-const fs = require('fs');
+let fs;
+try {
+  fs = require('original-fs');
+} catch (_) {
+  fs = require('fs');
+}
 const crypto = require('crypto');
 
 const BLOCK_SIZE = 4 * 1024 * 1024; // 4 MiB, standard Electron ASAR integrity block size

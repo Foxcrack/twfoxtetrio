@@ -1,6 +1,11 @@
 'use strict';
 
-const fs = require('fs');
+let fs;
+try {
+  fs = require('original-fs');
+} catch (_) {
+  fs = require('fs');
+}
 const os = require('os');
 const path = require('path');
 const cp = require('child_process');
@@ -32,6 +37,8 @@ function parseArgs(argv) {
       opts.action = 'locate';
     } else if (arg === '--help' || arg === '-h') {
       opts.action = 'help';
+    } else if (arg === '--skip-running-check') {
+      opts.skipRunningCheck = true;
     } else if ((arg === '--path' || arg === '-p') && i + 1 < argv.length) {
       opts.customPath = argv[++i];
     } else if (arg.startsWith('--path=')) {
@@ -356,7 +363,440 @@ function registerTwfoxMainIpc(deps) {
   const https = d.https;
   const fs = d.fs;
   const path = d.path;
+  const cp = d.cp;
+  const processRef = d.processRef || process;
   if (!ipcMain || !https || !fs || !path) return;
+
+  const SELF_UPDATE_RAW_BASE = 'https://raw.githubusercontent.com/Foxcrack/twfoxtetrio/main/';
+
+  function buildWindowsUpdaterPs1() {
+    return [
+      'param([string]$ConfigPath)',
+      "$ErrorActionPreference = 'Stop'",
+      'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+      '$cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+      "$isEs = ($cfg.locale -eq 'es')",
+      "$targetVer = if ($cfg.targetVersion) { ' v' + [string]$cfg.targetVersion } else { '' }",
+      '',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      'Add-Type -AssemblyName System.Drawing',
+      '[System.Windows.Forms.Application]::EnableVisualStyles()',
+      '',
+      '$form = New-Object System.Windows.Forms.Form',
+      "$form.Text = if ($isEs) { 'Actualizador FOXMOD' } else { 'FOXMOD Updater' }",
+      '$form.Size = New-Object System.Drawing.Size(468, 242)',
+      "$form.StartPosition = 'CenterScreen'",
+      "$form.FormBorderStyle = 'FixedDialog'",
+      '$form.MaximizeBox = $false',
+      '$form.MinimizeBox = $true',
+      '$form.TopMost = $true',
+      '$form.BackColor = [System.Drawing.Color]::FromArgb(22, 17, 27)',
+      '$form.ForeColor = [System.Drawing.Color]::FromArgb(244, 238, 250)',
+      '',
+      '$titleLabel = New-Object System.Windows.Forms.Label',
+      '$titleLabel.Location = New-Object System.Drawing.Point(22, 18)',
+      '$titleLabel.Size = New-Object System.Drawing.Size(350, 28)',
+      "$titleLabel.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)",
+      '$titleLabel.ForeColor = [System.Drawing.Color]::FromArgb(255, 123, 28)',
+      '$titleLabel.Text = if ($isEs) { "ACTUALIZADOR FOXMOD$targetVer" } else { "FOXMOD UPDATER$targetVer" }',
+      '$form.Controls.Add($titleLabel)',
+      '',
+      '$pctLabel = New-Object System.Windows.Forms.Label',
+      '$pctLabel.Location = New-Object System.Drawing.Point(362, 18)',
+      '$pctLabel.Size = New-Object System.Drawing.Size(76, 28)',
+      "$pctLabel.Font = New-Object System.Drawing.Font('Consolas', 12, [System.Drawing.FontStyle]::Bold)",
+      "$pctLabel.TextAlign = 'MiddleRight'",
+      '$pctLabel.ForeColor = [System.Drawing.Color]::FromArgb(255, 227, 200)',
+      "$pctLabel.Text = '0%'",
+      '$form.Controls.Add($pctLabel)',
+      '',
+      '$statusLabel = New-Object System.Windows.Forms.Label',
+      '$statusLabel.Location = New-Object System.Drawing.Point(22, 54)',
+      '$statusLabel.Size = New-Object System.Drawing.Size(416, 40)',
+      "$statusLabel.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)",
+      '$statusLabel.ForeColor = [System.Drawing.Color]::FromArgb(214, 200, 224)',
+      "$statusLabel.Text = if ($isEs) { 'Esperando a que TETR.IO se cierre...' } else { 'Waiting for TETR.IO to close...' }",
+      '$form.Controls.Add($statusLabel)',
+      '',
+      '$trackPanel = New-Object System.Windows.Forms.Panel',
+      '$trackPanel.Location = New-Object System.Drawing.Point(22, 102)',
+      '$trackPanel.Size = New-Object System.Drawing.Size(416, 24)',
+      '$trackPanel.BackColor = [System.Drawing.Color]::FromArgb(42, 32, 48)',
+      "$trackPanel.BorderStyle = 'FixedSingle'",
+      '$form.Controls.Add($trackPanel)',
+      '',
+      '$fillPanel = New-Object System.Windows.Forms.Panel',
+      '$fillPanel.Location = New-Object System.Drawing.Point(0, 0)',
+      '$fillPanel.Size = New-Object System.Drawing.Size(0, 22)',
+      '$fillPanel.BackColor = [System.Drawing.Color]::FromArgb(255, 123, 28)',
+      '$trackPanel.Controls.Add($fillPanel)',
+      '',
+      '$okBtn = New-Object System.Windows.Forms.Button',
+      '$okBtn.Location = New-Object System.Drawing.Point(214, 150)',
+      '$okBtn.Size = New-Object System.Drawing.Size(96, 36)',
+      "$okBtn.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)",
+      "$okBtn.FlatStyle = 'Flat'",
+      '$okBtn.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(90, 74, 108)',
+      '$okBtn.BackColor = [System.Drawing.Color]::FromArgb(44, 34, 54)',
+      '$okBtn.ForeColor = [System.Drawing.Color]::FromArgb(232, 224, 240)',
+      "$okBtn.Text = 'OK'",
+      '$okBtn.Visible = $false',
+      '$okBtn.Enabled = $false',
+      '$form.Controls.Add($okBtn)',
+      '',
+      '$openBtn = New-Object System.Windows.Forms.Button',
+      '$openBtn.Location = New-Object System.Drawing.Point(318, 150)',
+      '$openBtn.Size = New-Object System.Drawing.Size(120, 36)',
+      "$openBtn.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)",
+      "$openBtn.FlatStyle = 'Flat'",
+      '$openBtn.FlatAppearance.BorderSize = 0',
+      '$openBtn.BackColor = [System.Drawing.Color]::FromArgb(255, 123, 28)',
+      '$openBtn.ForeColor = [System.Drawing.Color]::FromArgb(26, 14, 8)',
+      "$openBtn.Text = if ($isEs) { 'Abrir TETR.IO' } else { 'Open TETR.IO' }",
+      '$openBtn.Visible = $false',
+      '$openBtn.Enabled = $false',
+      '$form.Controls.Add($openBtn)',
+      '',
+      '$sync = [hashtable]::Synchronized(@{',
+      '  Percent = 2',
+      "  Status = $statusLabel.Text",
+      '  Done = $false',
+      '  Success = $false',
+      "  Error = ''",
+      "  InstalledVersion = ''",
+      '})',
+      '',
+      '$workerScript = {',
+      '  param($cfg, $sync)',
+      "  $ErrorActionPreference = 'Stop'",
+      "  $isEs = ($cfg.locale -eq 'es')",
+      '  function Set-Step([int]$pct, [string]$msg) {',
+      '    $sync.Percent = [Math]::Max(0, [Math]::Min(100, $pct))',
+      '    $sync.Status = $msg',
+      '  }',
+      '  try {',
+      '    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}',
+      '    Set-Step 5 (if ($isEs) { "Cerrando TETR.IO Desktop..." } else { "Closing TETR.IO Desktop..." })',
+      '    $waitLoops = 0',
+      '    while ($waitLoops -lt 60) {',
+      "      $procs = @(Get-Process -Name 'TETR.IO' -ErrorAction SilentlyContinue)",
+      '      if ($procs.Count -eq 0) { break }',
+      '      if ($waitLoops -eq 28 -and $cfg.tetrioPid -gt 0) {',
+      '        try { Stop-Process -Id ([int]$cfg.tetrioPid) -Force -ErrorAction SilentlyContinue } catch {}',
+      '      }',
+      '      Start-Sleep -Milliseconds 250',
+      '      $waitLoops += 1',
+      '      $waitPct = 5 + [Math]::Min(9, [Math]::Floor($waitLoops / 3))',
+      '      Set-Step $waitPct (if ($isEs) { "Esperando cierre de TETR.IO..." } else { "Waiting for TETR.IO exit..." })',
+      '    }',
+      '    Start-Sleep -Milliseconds 250',
+      '',
+      '    $rawBase = [string]$cfg.rawBase',
+      "    if (-not $rawBase.StartsWith('https://raw.githubusercontent.com/Foxcrack/twfoxtetrio/')) {",
+      "      throw 'Disallowed update source URL'",
+      '    }',
+      "    $stageDir = Join-Path ([string]$cfg.workDir) 'stage'",
+      '    if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue }',
+      '    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null',
+      '',
+      '    $wc = New-Object System.Net.WebClient',
+      '    $wc.Encoding = [System.Text.Encoding]::UTF8',
+      "    $wc.Headers.Add('User-Agent', 'twfoxtetrio-updater')",
+      '    $cacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      '',
+      '    function Fetch-ToFile([string]$relPath) {',
+      "      $safeRel = $relPath.TrimStart('/')",
+      "      if ($safeRel.Contains('..')) { throw ('Unsafe path: ' + $safeRel) }",
+      '      $url = $rawBase + $safeRel + "?t=" + $cacheBust',
+      "      $dest = Join-Path $stageDir ($safeRel -replace '/', '\\')",
+      '      $parent = Split-Path -Parent $dest',
+      '      if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }',
+      '      $content = $wc.DownloadString($url)',
+      '      [System.IO.File]::WriteAllText($dest, $content, (New-Object System.Text.UTF8Encoding($false)))',
+      '      return $content',
+      '    }',
+      '',
+      '    Set-Step 16 (if ($isEs) { "Descargando manifiesto de FOXMOD..." } else { "Downloading FOXMOD manifest..." })',
+      "    $pkgJson = (Fetch-ToFile 'package.json') | ConvertFrom-Json",
+      "    $remoteVer = ([string]$pkgJson.version).Trim() -replace '^v', ''",
+      "    if (-not $remoteVer) { $remoteVer = [string]$cfg.targetVersion }",
+      "    $buildJs = Fetch-ToFile 'scripts/build.js'",
+      "    $null = Fetch-ToFile 'scripts/asar.js'",
+      "    $null = Fetch-ToFile 'scripts/install.js'",
+      '    Set-Step 22 (if ($isEs) { "Preparando archivos v$remoteVer..." } else { "Preparing v$remoteVer files..." })',
+      '',
+      "    $listMatch = [regex]::Match($buildJs, 'const\\s+SOURCE_FILES\\s*=\\s*(\\[[\\s\\S]*?\\])\\s*;')",
+      "    if (-not $listMatch.Success) { throw 'Could not parse SOURCE_FILES from build.js' }",
+      "    $srcFiles = New-Object System.Collections.Generic.List[string]",
+      "    foreach ($m in [regex]::Matches($listMatch.Groups[1].Value, '(src/[a-zA-Z0-9_/-]+\\.js)')) {",
+      '      $rel = $m.Groups[1].Value',
+      "      if ($rel -match '^src/[a-zA-Z0-9_/-]+\\.js$' -and -not $rel.Contains('..')) {",
+      '        $srcFiles.Add($rel)',
+      '      }',
+      '    }',
+      "    if ($srcFiles.Count -eq 0) { throw 'No source files found in SOURCE_FILES' }",
+      '',
+      '    $total = $srcFiles.Count',
+      '    for ($i = 0; $i -lt $total; $i++) {',
+      '      $rel = $srcFiles[$i]',
+      '      $pct = 22 + [Math]::Floor((56 * ($i + 1)) / $total)',
+      '      $shortName = Split-Path -Leaf $rel',
+      '      Set-Step $pct (if ($isEs) { "Descargando ($($i + 1)/$total): $shortName" } else { "Downloading ($($i + 1)/$total): $shortName" })',
+      '      $null = Fetch-ToFile $rel',
+      '    }',
+      '',
+      '    Set-Step 82 (if ($isEs) { "Parcheando app.asar de TETR.IO..." } else { "Patching TETR.IO app.asar..." })',
+      '    $nodeBin = $null',
+      "    $cmdNode = Get-Command 'node.exe' -ErrorAction SilentlyContinue",
+      '    if ($cmdNode -and $cmdNode.Source) { $nodeBin = $cmdNode.Source }',
+      '    if (-not $nodeBin) {',
+      "      foreach ($cand in @((Join-Path $env:ProgramFiles 'nodejs\\node.exe'), (Join-Path $env:LOCALAPPDATA 'Programs\\nodejs\\node.exe'))) {",
+      '        if ($cand -and (Test-Path -LiteralPath $cand)) { $nodeBin = $cand; break }',
+      '      }',
+      '    }',
+      '',
+      "    $installScript = Join-Path $stageDir 'scripts\\install.js'",
+      '    $asarTarget = [string]$cfg.asarPath',
+      '    $exeTarget = [string]$cfg.exePath',
+      '    $psi = New-Object System.Diagnostics.ProcessStartInfo',
+      '    if ($nodeBin) {',
+      '      $psi.FileName = $nodeBin',
+      '      $psi.Arguments = "`"$installScript`" --path `"$asarTarget`""',
+      '    } else {',
+      "      if (-not $exeTarget -or -not (Test-Path -LiteralPath $exeTarget)) { throw 'Neither Node.js nor TETR.IO.exe found to run installer' }",
+      '      $psi.FileName = $exeTarget',
+      '      $psi.Arguments = "`"$installScript`" --skip-running-check --path `"$asarTarget`""',
+      "      $psi.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'",
+      '    }',
+      '    $psi.WorkingDirectory = $stageDir',
+      '    $psi.UseShellExecute = $false',
+      '    $psi.CreateNoWindow = $true',
+      '    $psi.RedirectStandardOutput = $true',
+      '    $psi.RedirectStandardError = $true',
+      '    $proc = [System.Diagnostics.Process]::Start($psi)',
+      '    $stdOut = $proc.StandardOutput.ReadToEnd()',
+      '    $stdErr = $proc.StandardError.ReadToEnd()',
+      '    $proc.WaitForExit()',
+      '    $exitCode = $proc.ExitCode',
+      '',
+      '    if ($exitCode -eq 5) {',
+      '      Set-Step 88 (if ($isEs) { "Solicitando permisos de administrador..." } else { "Requesting administrator permissions..." })',
+      '      if ($nodeBin) {',
+      '        $uacProc = Start-Process -FilePath $nodeBin -ArgumentList @($installScript, "--path", $asarTarget) -WorkingDirectory $stageDir -Verb RunAs -Wait -PassThru',
+      '        $exitCode = $uacProc.ExitCode',
+      '      } else {',
+      '        $psEscExe = $exeTarget -replace "\'", "\'\'"',
+      '        $psEscScript = $installScript -replace "\'", "\'\'"',
+      '        $psEscAsar = $asarTarget -replace "\'", "\'\'"',
+      '        $uacCmd = "`$env:ELECTRON_RUN_AS_NODE=\'1\'; & \'$psEscExe\' \'$psEscScript\' --skip-running-check --path \'$psEscAsar\'"',
+      "        $uacProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-Command', $uacCmd) -Verb RunAs -Wait -PassThru",
+      '        $exitCode = $uacProc.ExitCode',
+      '      }',
+      '    }',
+      '',
+      '    if ($exitCode -ne 0) {',
+      '      $detail = ($stdErr + " " + $stdOut).Trim()',
+      '      if ($detail.Length -gt 220) { $detail = $detail.Substring($detail.Length - 220) }',
+      '      if (-not $detail) { $detail = "Installer exited with code $exitCode" }',
+      '      throw $detail',
+      '    }',
+      '',
+      '    Set-Step 96 (if ($isEs) { "Limpiando archivos temporales..." } else { "Cleaning up temporary files..." })',
+      '    try { Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}',
+      '    $sync.InstalledVersion = $remoteVer',
+      '    $sync.Success = $true',
+      '    Set-Step 100 (if ($isEs) { "¡FOXMOD v$remoteVer instalado correctamente!" } else { "FOXMOD v$remoteVer installed successfully!" })',
+      '  } catch {',
+      '    $sync.Success = $false',
+      '    $sync.Error = [string]$_.Exception.Message',
+      '    $sync.Status = if ($isEs) { "Error al actualizar: " + $sync.Error } else { "Update error: " + $sync.Error }',
+      '  } finally {',
+      '    $sync.Done = $true',
+      '  }',
+      '}',
+      '',
+      '$rs = [runspacefactory]::CreateRunspace()',
+      '$rs.Open()',
+      '$ps = [powershell]::Create()',
+      '$ps.Runspace = $rs',
+      '$null = $ps.AddScript($workerScript).AddArgument($cfg).AddArgument($sync)',
+      '$asyncHandle = $ps.BeginInvoke()',
+      '',
+      '$script:droppedTopMost = $false',
+      '$timer = New-Object System.Windows.Forms.Timer',
+      '$timer.Interval = 80',
+      '$timer.Add_Tick({',
+      '  if (-not $script:droppedTopMost -and $form.Visible) {',
+      '    $script:droppedTopMost = $true',
+      '    $form.TopMost = $false',
+      '  }',
+      '  $pct = [int]$sync.Percent',
+      '  $pctLabel.Text = "$pct%"',
+      '  $statusLabel.Text = [string]$sync.Status',
+      '  $maxW = [Math]::Max(1, $trackPanel.ClientSize.Width)',
+      '  $fillPanel.Width = [Math]::Max(0, [Math]::Min($maxW, [Math]::Floor(($maxW * $pct) / 100)))',
+      '  if ($sync.Done) {',
+      '    $timer.Stop()',
+      '    try { $null = $ps.EndInvoke($asyncHandle) } catch {}',
+      '    try { $ps.Dispose(); $rs.Close(); $rs.Dispose() } catch {}',
+      '    if ($sync.Success) {',
+      '      $fillPanel.BackColor = [System.Drawing.Color]::FromArgb(46, 213, 115)',
+      '      $statusLabel.ForeColor = [System.Drawing.Color]::FromArgb(170, 250, 200)',
+      '    } else {',
+      '      $fillPanel.BackColor = [System.Drawing.Color]::FromArgb(255, 71, 87)',
+      '      $statusLabel.ForeColor = [System.Drawing.Color]::FromArgb(255, 185, 192)',
+      '    }',
+      '    $okBtn.Visible = $true',
+      '    $okBtn.Enabled = $true',
+      '    if ($cfg.exePath -and (Test-Path -LiteralPath ([string]$cfg.exePath))) {',
+      '      $openBtn.Visible = $true',
+      '      $openBtn.Enabled = $true',
+      '      $form.AcceptButton = $openBtn',
+      '    } else {',
+      '      $form.AcceptButton = $okBtn',
+      '    }',
+      '  }',
+      '})',
+      '',
+      '$okBtn.Add_Click({ $form.Close() })',
+      '$openBtn.Add_Click({',
+      '  try {',
+      '    if ($cfg.exePath -and (Test-Path -LiteralPath ([string]$cfg.exePath))) {',
+      '      Start-Process -FilePath ([string]$cfg.exePath)',
+      '    }',
+      '  } catch {}',
+      '  $form.Close()',
+      '})',
+      '$form.Add_FormClosing({',
+      '  try { $timer.Stop(); $timer.Dispose() } catch {}',
+      '})',
+      '$timer.Start()',
+      '$null = $form.ShowDialog()'
+    ].join('\r\n');
+  }
+
+  function buildUnixUpdaterSh() {
+    return [
+      '#!/usr/bin/env bash',
+      'set -euo pipefail',
+      'CFG_PATH="${1:-}"',
+      'if [ -z "$CFG_PATH" ] || [ ! -f "$CFG_PATH" ]; then exit 1; fi',
+      'NODE_BIN="$(command -v node || true)"',
+      'if [ -n "$NODE_BIN" ]; then',
+      '  ASAR_PATH="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).asarPath||\"\")" "$CFG_PATH")"',
+      '  EXE_PATH="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).exePath||\"\")" "$CFG_PATH")"',
+      '  WORK_DIR="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).workDir||\"\")" "$CFG_PATH")"',
+      '  PID_NUM="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).tetrioPid||0)" "$CFG_PATH")"',
+      '  RAW_BASE="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).rawBase||\"\")" "$CFG_PATH")"',
+      '  LOCALE="$("$NODE_BIN" -e "console.log(JSON.parse(require(\'fs\').readFileSync(process.argv[1],\'utf8\')).locale||\"en\")" "$CFG_PATH")"',
+      'else',
+      '  exit 1',
+      'fi',
+      'for _ in $(seq 1 40); do',
+      '  if [ "${PID_NUM:-0}" -le 0 ] || ! kill -0 "$PID_NUM" 2>/dev/null; then break; fi',
+      '  sleep 0.25',
+      'done',
+      'STAGE_DIR="$WORK_DIR/stage"',
+      'rm -rf "$STAGE_DIR" && mkdir -p "$STAGE_DIR/scripts"',
+      'curl -fsSL "${RAW_BASE}package.json" -o "$STAGE_DIR/package.json"',
+      'curl -fsSL "${RAW_BASE}scripts/build.js" -o "$STAGE_DIR/scripts/build.js"',
+      'curl -fsSL "${RAW_BASE}scripts/asar.js" -o "$STAGE_DIR/scripts/asar.js"',
+      'curl -fsSL "${RAW_BASE}scripts/install.js" -o "$STAGE_DIR/scripts/install.js"',
+      'FILES="$("$NODE_BIN" -e "const s=require(\'fs\').readFileSync(process.argv[1],\'utf8\'); const m=s.match(/const\\s+SOURCE_FILES\\s*=\\s*(\\[[\\s\\S]*?\\])\\s*;/); const arr=m?m[1].match(/src\\/[a-zA-Z0-9_\\/-]+\\.js/g)||[]:[]; console.log(arr.join(\'\\n\'));" "$STAGE_DIR/scripts/build.js")"',
+      'for rel in $FILES; do',
+      '  mkdir -p "$STAGE_DIR/$(dirname "$rel")"',
+      '  curl -fsSL "${RAW_BASE}${rel}" -o "$STAGE_DIR/$rel"',
+      'done',
+      '"$NODE_BIN" "$STAGE_DIR/scripts/install.js" --path "$ASAR_PATH"',
+      'rm -rf "$STAGE_DIR"',
+      'if command -v zenity >/dev/null 2>&1; then',
+      '  if [ "$LOCALE" = "es" ]; then',
+      '    if zenity --question --title="Actualizador FOXMOD" --text="Actualización instalada correctamente." --ok-label="Abrir TETR.IO" --cancel-label="OK" 2>/dev/null; then',
+      '      nohup "$EXE_PATH" >/dev/null 2>&1 &',
+      '    fi',
+      '  else',
+      '    if zenity --question --title="FOXMOD Updater" --text="FOXMOD updated successfully!" --ok-label="Open TETR.IO" --cancel-label="OK" 2>/dev/null; then',
+      '      nohup "$EXE_PATH" >/dev/null 2>&1 &',
+      '    fi',
+      '  fi',
+      'fi'
+    ].join('\n') + '\n';
+  }
+
+  ipcMain.handle('twfoxtetrio-self-update-launch', async (_ev, opts) => {
+    try {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const asarPath = d.asarPath || (processRef && processRef.resourcesPath ? path.join(processRef.resourcesPath, 'app.asar') : '');
+      const exePath = d.exePath || (processRef && processRef.execPath ? processRef.execPath : '');
+      const tetrioPid = Number((d.tetrioPid !== undefined ? d.tetrioPid : (processRef && processRef.pid)) || 0);
+      const platform = (processRef && processRef.platform) || process.platform;
+      const locale = o.locale === 'es' ? 'es' : 'en';
+      const rawTargetVer = String(o.targetVersion || '').trim().replace(/^v/i, '');
+      const targetVersion = /^\d+\.\d+\.\d+$/.test(rawTargetVer) ? rawTargetVer : '';
+      const workDir = d.updaterWorkDir || (app && typeof app.getPath === 'function' ? path.join(app.getPath('temp'), 'twfoxtetrio-updater') : '');
+
+      if (!asarPath || !fs.existsSync(asarPath)) {
+        return { ok: false, error: 'Could not locate TETR.IO app.asar' };
+      }
+      if (!workDir) {
+        return { ok: false, error: 'Could not resolve temporary updater directory' };
+      }
+      if (!cp || typeof cp.spawn !== 'function') {
+        return { ok: false, error: 'Process launcher unavailable' };
+      }
+
+      fs.mkdirSync(workDir, { recursive: true });
+      const cfgPath = path.join(workDir, 'twfox-updater-config.json');
+      const cfgObj = {
+        asarPath,
+        exePath,
+        tetrioPid,
+        locale,
+        targetVersion,
+        workDir,
+        rawBase: SELF_UPDATE_RAW_BASE
+      };
+      fs.writeFileSync(cfgPath, JSON.stringify(cfgObj, null, 2), 'utf8');
+
+      let scriptPath = '';
+      if (platform === 'win32') {
+        scriptPath = path.join(workDir, 'twfox-updater.ps1');
+        const ps1Content = '\uFEFF' + buildWindowsUpdaterPs1();
+        fs.writeFileSync(scriptPath, ps1Content, 'utf8');
+        const child = cp.spawn(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', scriptPath, '-ConfigPath', cfgPath],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        );
+        if (child && typeof child.unref === 'function') child.unref();
+      } else {
+        scriptPath = path.join(workDir, 'twfox-updater.sh');
+        fs.writeFileSync(scriptPath, buildUnixUpdaterSh(), 'utf8');
+        try { fs.chmodSync(scriptPath, 0o755); } catch (_) {}
+        const child = cp.spawn('bash', [scriptPath, cfgPath], { detached: true, stdio: 'ignore' });
+        if (child && typeof child.unref === 'function') child.unref();
+      }
+
+      if (!d.skipQuit) {
+        const quitFn = d.quitApp || (app && typeof app.quit === 'function' ? () => app.quit() : null);
+        const exitFn = d.exitApp || (app && typeof app.exit === 'function' ? () => app.exit(0) : null);
+        const qTimer = setTimeout(() => {
+          try { if (quitFn) quitFn(); } catch (_) {}
+          if (exitFn) {
+            const fTimer = setTimeout(() => {
+              try { exitFn(); } catch (_) {}
+            }, 1200);
+            if (fTimer && typeof fTimer.unref === 'function') fTimer.unref();
+          }
+        }, 250);
+        if (qTimer && typeof qTimer.unref === 'function') qTimer.unref();
+      }
+
+      return { ok: true, workDir, scriptPath, configPath: cfgPath };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  });
 
   function isAllowedUrl(rawUrl) {
     try {
@@ -673,7 +1113,9 @@ function buildMainSnippet() {
     '      shell,',
     "      https: require('https'),",
     '      fs: origFs,',
-    "      path: require('path')",
+    "      path: require('path'),",
+    "      cp: require('child_process'),",
+    '      processRef: process',
     '    });',
     '  } catch (_) {}',
     '})();',
@@ -695,8 +1137,9 @@ function injectModIntoMain(baseMain) {
   return cleaned.replace(/\s*$/, '') + '\n\n' + buildMainSnippet() + '\n';
 }
 
-function installMod(asarPath) {
-  if (isTetrioRunning()) {
+function installMod(asarPath, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!opts.skipRunningCheck && isTetrioRunning()) {
     throw new Error('TETR.IO Desktop is currently running. Please close TETR.IO Desktop before installing the mod.');
   }
 
@@ -837,7 +1280,7 @@ function main() {
   } else if (opts.action === 'uninstall') {
     uninstallMod(asarPath);
   } else {
-    installMod(asarPath);
+    installMod(asarPath, { skipRunningCheck: Boolean(opts.skipRunningCheck) });
   }
 }
 

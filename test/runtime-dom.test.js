@@ -2973,7 +2973,7 @@ test('update notifier shows orange notification with repo download link and glob
     const openRepoBtn = doc.getElementById('twfoxtetrio-open-repo-btn');
     const updaterRepoLink = doc.getElementById('twfoxtetrio-updater-repo-link');
     assert.ok(enBtn && esBtn && openRepoBtn && updaterRepoLink);
-    assert.equal(doc.getElementById('twfoxtetrio-apply-update-btn'), null);
+    assert.equal(doc.getElementById('twfoxtetrio-apply-update-btn').classList.contains('hidden'), true);
     assert.equal(doc.getElementById('twfoxtetrio-updater-cmd'), null);
     assert.equal(enBtn.classList.contains('is-active'), true);
     assert.equal(openRepoBtn.classList.contains('is-pri'), true);
@@ -4738,5 +4738,116 @@ test('THE RACE host leaving or deselecting the card immediately kicks all guests
     if (env.context.__TWFOX_INTERNAL__.foxPawBadge) {
       env.context.__TWFOX_INTERNAL__.foxPawBadge.destroy();
     }
+  }
+});
+
+test('Desktop updater launches standalone WinForms updater via UPDATE NOW and invites close #social_back (TETR.IO v11)', async () => {
+  const ipcCalls = [];
+  const mockIpc = {
+    async invoke(channel, arg) {
+      ipcCalls.push({ channel, arg });
+      if (channel === 'twfoxtetrio-fetch') {
+        if (String(arg).endsWith('/package.json')) {
+          return {
+            ok: true,
+            status: 200,
+            contentType: 'application/json',
+            base64: Buffer.from(JSON.stringify({ name: 'twfoxtetrio', version: '9.8.0' }), 'utf8').toString('base64')
+          };
+        }
+        return { ok: false, status: 404, contentType: 'text/plain', base64: '' };
+      }
+      if (channel === 'twfoxtetrio-self-update-launch') {
+        return { ok: true, workDir: 'C:\\Temp\\twfoxtetrio-updater' };
+      }
+      throw new Error('Unhandled IPC: ' + channel);
+    }
+  };
+
+  const env = createFakeDomEnvironment('https:', {
+    IS_ELECTRON: true,
+    IPC: mockIpc,
+    __TWFOX_UPDATE_CHECK_DELAY_MS__: 5
+  });
+  const doc = env.context.document;
+  const FakeEl = env.elements.get('me_username').constructor;
+  const notifications = new FakeEl('div', 'notifications', '');
+  doc.body.appendChild(notifications);
+
+  // Simulate TETR.IO v11 social panel using #social_back instead of removed #social_bg
+  const socialEl = new FakeEl('div', 'social', 'open');
+  const socialBackBtn = new FakeEl('div', 'social_back', '');
+  let socialBackClicks = 0;
+  socialBackBtn.addEventListener('click', () => {
+    socialBackClicks += 1;
+    socialEl.classList.remove('open');
+  });
+  socialEl.appendChild(socialBackBtn);
+  doc.body.appendChild(socialEl);
+
+  const zMenu = env.elements.get('zenithmenu');
+  const deckBlock = doc.createElement('div');
+  deckBlock.setAttribute('id', 'zenith_deck_block');
+  const deckCards = doc.createElement('div');
+  deckCards.setAttribute('id', 'zenith_deck_cards');
+  const duoCard = doc.createElement('div');
+  duoCard.setAttribute('id', 'zenith-duo-card');
+  duoCard.className = 'zenith_card';
+  duoCard.setAttribute('data-card', 'duo');
+  deckCards.appendChild(duoCard);
+  deckBlock.appendChild(deckCards);
+  zMenu.appendChild(deckBlock);
+
+  const modUpdater = env.context.__TWFOX_INTERNAL__.modUpdater;
+  const i18nGlobal = env.context.__TWFOX_INTERNAL__.i18nGlobal;
+
+  try {
+    env.triggerDOMContentLoaded();
+    const zenRace = env.context.__TWFOX_INTERNAL__.zenRace;
+    let toast = null;
+    for (let i = 0; i < 25 && !toast; i++) {
+      await new Promise((r) => setTimeout(r, 12));
+      toast = doc.getElementById('twfoxtetrio-update-toast');
+    }
+
+    assert.ok(toast, 'Update toast must render in Desktop mode');
+    assert.equal(modUpdater.canSelfUpdate(), true);
+    assert.equal(doc.getElementById('twfoxtetrio-toast-update-btn').textContent, 'UPDATE NOW');
+
+    // Open FOXMOD -> CONFIG -> check UPDATE NOW button visibility + Spanish translation
+    env.elements.get('twfoxtetrio-home-foxmod').click();
+    env.elements.get('twfoxtetrio-card-config').click();
+    const applyBtn = doc.getElementById('twfoxtetrio-apply-update-btn');
+    assert.ok(applyBtn);
+    assert.equal(applyBtn.classList.contains('hidden'), false);
+    assert.equal(applyBtn.textContent, 'UPDATE NOW');
+
+    doc.getElementById('twfoxtetrio-lang-es-btn').click();
+    assert.equal(applyBtn.textContent, 'ACTUALIZAR AHORA');
+    assert.equal(doc.getElementById('twfoxtetrio-toast-update-btn').textContent, 'ACTUALIZAR AHORA');
+
+    // Click UPDATE NOW -> triggers standalone updater IPC with locale + targetVersion
+    doc.getElementById('twfoxtetrio-toast-update-btn').click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const launchCall = ipcCalls.find((c) => c.channel === 'twfoxtetrio-self-update-launch');
+    assert.ok(launchCall, 'Clicking UPDATE NOW in Desktop mode must invoke twfoxtetrio-self-update-launch');
+    assert.deepEqual({ ...launchCall.arg }, { locale: 'es', targetVersion: '9.8.0' });
+    assert.equal(modUpdater.getState().updating, true);
+    assert.equal(modUpdater.getState().status, 'updating');
+    assert.equal(applyBtn.disabled, true);
+
+    // Accepting invite while #social uses v11 #social_back closes #social cleanly
+    env.body.classList.add('inzenith');
+    env.menus.setAttribute('data-menu-type', 'zenith');
+    zenRace.refresh();
+    const p = zenRace.joinByInviteCode('ABCD');
+    assert.equal(socialBackClicks, 1, 'THE RACE join must close #social via #social_back when #social_bg is absent');
+    assert.equal(socialEl.classList.contains('open'), false);
+    if (zenRace.getState().session) zenRace.selectRaceCard(false);
+    await p.catch(() => {});
+  } finally {
+    if (modUpdater) modUpdater.destroy();
+    if (i18nGlobal) i18nGlobal.destroy();
   }
 });
