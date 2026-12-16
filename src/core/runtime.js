@@ -783,10 +783,50 @@
     emitState();
   }
 
+  function lockOfflineZenProgression(ctx) {
+    const znm = ctx && ctx.znm;
+    if (!znm || typeof znm !== 'object' || znm.__twfoxOfflineZenLocked) return;
+    if (ctx.iom && typeof ctx.iom.IsLocal === 'function' && !ctx.iom.IsLocal()) return;
+
+    try {
+      Object.defineProperty(znm, '__twfoxOfflineZenLocked', {
+        value: true,
+        enumerable: false
+      });
+    } catch (_) {
+      znm.__twfoxOfflineZenLocked = true;
+    }
+
+    const isOfflineNow = () =>
+      Boolean(
+        root.__TWFOX_OFFLINE__ &&
+          typeof root.__TWFOX_OFFLINE__.isOffline === 'function' &&
+          root.__TWFOX_OFFLINE__.isOffline()
+      );
+
+    if (typeof znm.ScoreToZenProgress === 'function') {
+      const origScoreToZen = znm.ScoreToZenProgress;
+      znm.ScoreToZenProgress = function () {
+        if (isOfflineNow()) return 0;
+        return origScoreToZen.apply(this, arguments);
+      };
+    }
+
+    if (typeof znm.ZenLevelup === 'function') {
+      const origZenLevelup = znm.ZenLevelup;
+      znm.ZenLevelup = function () {
+        if (isOfflineNow()) return false;
+        return origZenLevelup.apply(this, arguments);
+      };
+    }
+  }
+
   function attachLocalCounterHook(value) {
     const board = value && value.parent;
     const ctx = board && board.ctx;
-    if (!ctx || !ctx.ctm || typeof ctx.ctm.UpdateCounter !== 'function') return;
+    if (!ctx) return;
+    lockOfflineZenProgression(ctx);
+    if (!ctx.ctm || typeof ctx.ctm.UpdateCounter !== 'function') return;
     if (ctx.iom && typeof ctx.iom.IsLocal === 'function' && !ctx.iom.IsLocal()) return;
 
     const origUpdateCounter = ctx.ctm.UpdateCounter;
@@ -1151,7 +1191,7 @@
   }
 
   const api = {
-    version: '0.6.28',
+    version: '0.6.29',
     getState() {
       refreshSelfUsername();
       return {

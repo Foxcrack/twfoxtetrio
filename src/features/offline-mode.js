@@ -171,6 +171,26 @@
       '  border-color: rgba(255,255,255,0.3);',
       '  color: #d5e6dc;',
       '}',
+      '.twfox-offline-btn.hidden { display: none !important; }',
+      'body.twfox-offline-mode #twfoxtetrio-top-hud {',
+      '  top: 52px !important;',
+      '}',
+      '#twfoxtetrio-offline-solo-warn {',
+      '  width: 100%;',
+      '  box-sizing: border-box;',
+      '  margin: 0 0 10px;',
+      '  padding: 9px 14px;',
+      '  border-radius: 5px;',
+      '  background: rgba(42, 24, 10, 0.9);',
+      '  border: 1.5px solid #ff942e;',
+      '  color: #ffdcb5;',
+      '  font-family: HUN, Consolas, sans-serif;',
+      '  font-size: 13px;',
+      '  font-weight: 700;',
+      '  letter-spacing: 0.03em;',
+      '  text-align: center;',
+      '}',
+      '#twfoxtetrio-offline-solo-warn.hidden { display: none !important; }',
       '#' + TOAST_ID + ' {',
       '  position: fixed;',
       '  top: 52px;',
@@ -326,6 +346,30 @@
     return bar;
   }
 
+  function syncSoloWarningBanner() {
+    const doc = root.document;
+    if (!doc) return;
+    const soloMenu = doc.getElementById('solo_menu');
+    let warn = doc.getElementById('twfoxtetrio-offline-solo-warn');
+    if (!state.offline) {
+      if (warn && warn.classList) warn.classList.add('hidden');
+      return;
+    }
+    if (!soloMenu) return;
+    if (!warn) {
+      warn = doc.createElement('div');
+      warn.id = 'twfoxtetrio-offline-solo-warn';
+      warn.setAttribute('data-twfox-no-i18n', '1');
+      if (soloMenu.firstChild && typeof soloMenu.insertBefore === 'function') {
+        soloMenu.insertBefore(warn, soloMenu.firstChild);
+      } else {
+        soloMenu.appendChild(warn);
+      }
+    }
+    warn.textContent = tr('OFFLINE MODE: Progress, scores & Zen level are locked and will not be saved until WiFi returns.');
+    if (warn.classList) warn.classList.remove('hidden');
+  }
+
   function renderUi() {
     const doc = root.document;
     if (!doc || !doc.body) return;
@@ -335,6 +379,7 @@
       doc.body.classList.toggle('twfox-offline-mode', Boolean(state.offline));
     }
     syncLockedBadges();
+    syncSoloWarningBanner();
 
     const viewState = logic.buildOfflineBarState(state);
     const bar = ensureBarElement();

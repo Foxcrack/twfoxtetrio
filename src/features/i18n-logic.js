@@ -560,7 +560,9 @@
     'open tetr.io once with internet to enable offline mode.': 'abre tetr.io una vez con internet para activar el modo sin conexión.',
     'no internet connection. play local solo & config offline or check wifi.': 'sin conexión a internet. juega en solitario y ajustes o comprueba el wifi.',
     'offline mode — use downloaded or background / local tabs.': 'modo sin conexión — usa las pestañas descargados o fondo / local.',
-    'offline mode — check wifi to check updates': 'modo sin conexión — comprueba el wifi para buscar actualizaciones'
+    'offline mode — check wifi to check updates': 'modo sin conexión — comprueba el wifi para buscar actualizaciones',
+    'score not saved (no wifi)': 'puntuación no guardada (sin wifi)',
+    'offline mode: progress, scores & zen level are locked and will not be saved until wifi returns.': 'modo sin conexión: tu progreso, puntuaciones y nivel de zen están bloqueados y no se guardarán hasta recuperar el wifi.'
   };
 
   function applyCasePattern(source, translated) {

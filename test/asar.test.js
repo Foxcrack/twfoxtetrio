@@ -795,6 +795,18 @@ test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and 
     const offNotes = await protocolHandler(new Request('https://tetr.io/about/patchnotes/notes.json'));
     assert.equal(offNotes.status, 200);
     assert.equal(await offNotes.text(), '{}');
+
+    // Offline POST /api/games/submit with Accept: theorypack returns msgpackr record with "Score not saved (no WiFi)"
+    const offSubmit = await protocolHandler(new Request('https://tetr.io/api/games/submit', {
+      method: 'POST',
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }));
+    assert.equal(offSubmit.headers.get('content-type'), 'application/vnd.osk.theorypack');
+    const subBuf = Buffer.from(await offSubmit.arrayBuffer());
+    assert.equal(subBuf[0], 0xd4);
+    assert.equal(subBuf[1], 0x72);
+    assert.equal(subBuf[2], 0x40);
+    assert.ok(subBuf.toString('utf8').includes('Score not saved (no WiFi)'));
   } finally {
     fs.rmSync(tmpAssetsOnly, { recursive: true, force: true });
   }

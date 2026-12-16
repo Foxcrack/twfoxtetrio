@@ -147,9 +147,20 @@ test('extractBuildIdFromTetrioPath and encodeMsgpack build valid binary theorypa
 
   const packedOk = logic.encodeMsgpack({ success: true });
   assert.ok(packedOk instanceof Uint8Array);
-  // fixmap(1) = 0x81, fixstr(7)="success", true = 0xc3
-  assert.equal(packedOk[0], 0x81);
+  // msgpackr record ext (0xd4 0x72 0x40) so Unpackr({ bundleStrings: true }) decodes plain objects (not Map)
+  assert.equal(packedOk[0], 0xd4);
+  assert.equal(packedOk[1], 0x72);
+  assert.equal(packedOk[2], 0x40);
   assert.equal(packedOk[packedOk.length - 1], 0xc3);
+
+  const subRes = logic.buildOfflineApiResponse('POST', '/api/games/submit', {});
+  assert.equal(subRes.body.success, false);
+  assert.equal(subRes.body.error.msg, 'Score not saved (no WiFi)');
+
+  const packedSub = logic.encodeMsgpack(subRes.body);
+  assert.equal(packedSub[0], 0xd4);
+  assert.equal(packedSub[1], 0x72);
+  assert.ok(Buffer.from(packedSub).toString('utf8').includes('Score not saved (no WiFi)'));
 
   const packedUser = logic.encodeMsgpack(logic.createSyntheticOfflineUser());
   assert.ok(packedUser.length > 50);

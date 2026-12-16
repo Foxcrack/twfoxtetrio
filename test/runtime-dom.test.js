@@ -4886,9 +4886,12 @@ test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and 
   playSolo.setAttribute('id', 'play_solo');
   const sigChannel = doc.createElement('div');
   sigChannel.setAttribute('id', 'sig_channel');
+  const soloMenu = doc.createElement('div');
+  soloMenu.setAttribute('id', 'solo_menu');
   env.homeMenu.appendChild(playMulti);
   env.homeMenu.appendChild(playSolo);
   env.homeMenu.appendChild(sigChannel);
+  env.menus.appendChild(soloMenu);
 
   const offlineMode = env.context.__TWFOX_INTERNAL__.offlineMode;
   const modUpdater = env.context.__TWFOX_INTERNAL__.modUpdater;
@@ -4913,6 +4916,32 @@ test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and 
       doc.getElementById('twfoxtetrio-card-multi').getAttribute('data-twfox-offline-badge'),
       'NO WIFI'
     );
+    const soloWarn = doc.getElementById('twfoxtetrio-offline-solo-warn');
+    assert.ok(soloWarn, 'Solo menu offline progress warning must render');
+    assert.equal(
+      soloWarn.textContent,
+      'OFFLINE MODE: Progress, scores & Zen level are locked and will not be saved until WiFi returns.'
+    );
+    assert.equal(soloWarn.classList.contains('hidden'), false);
+
+    // Attach fake local game context to verify Zen level & progress lock offline
+    let levelUpCalls = 0;
+    const fakeZenCtx = {
+      iom: { IsLocal: () => true },
+      ctm: { UpdateCounter() {} },
+      znm: {
+        ScoreToZenProgress: (pts) => pts * 0.01,
+        ZenLevelup: () => {
+          levelUpCalls += 1;
+          return true;
+        }
+      }
+    };
+    env.context.__FAKE_ZEN_CTX__ = fakeZenCtx;
+    vm.runInContext('const _tm = new Map(); _tm.set("local", { parent: { ctx: __FAKE_ZEN_CTX__ } });', env.context);
+    assert.equal(fakeZenCtx.znm.ScoreToZenProgress(500), 0, 'Zen progress must lock at 0 offline');
+    assert.equal(fakeZenCtx.znm.ZenLevelup(), false, 'Zen level-up must lock offline');
+    assert.equal(levelUpCalls, 0);
 
     // Clicking locked Multiplayer element via capture listener prevents propagation and shows toast
     let prevented = false;
@@ -4939,10 +4968,14 @@ test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and 
     env.elements.get('twfoxtetrio-card-config').click();
     assert.equal(env.menus.getAttribute('data-menu-type'), 'foxmod_config');
 
-    // Switching to Spanish localizes the top offline bar cleanly
+    // Switching to Spanish localizes the top offline bar and Solo warning cleanly
     doc.getElementById('twfoxtetrio-lang-es-btn').click();
     assert.equal(barLabel.textContent, 'MODO SIN CONEXIÓN · SOLO Y AJUSTES');
     assert.equal(barBtn.textContent, 'COMPROBAR CONEXIÓN WIFI');
+    assert.equal(
+      soloWarn.textContent,
+      'Modo sin conexión: tu progreso, puntuaciones y nivel de zen están bloqueados y no se guardarán hasta recuperar el wifi.'
+    );
 
     // Updater stays cleanly guarded while offline
     const updCheck = await modUpdater.checkForUpdates({ force: true });

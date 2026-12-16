@@ -480,6 +480,7 @@ function registerTwfoxMainIpc(deps) {
 
   function encodeMsgpack(value) {
     const out = [];
+    let nextRecId = 0;
 
     function pushUint16(n) {
       out.push((n >>> 8) & 0xff, n & 0xff);
@@ -560,13 +561,13 @@ function registerTwfoxMainIpc(deps) {
           return v !== undefined && typeof v !== 'function' && typeof v !== 'symbol';
         });
         const len = keys.length;
-        if (len <= 15) out.push(0x80 | len);
-        else if (len <= 0xffff) { out.push(0xde); pushUint16(len); }
-        else { out.push(0xdf); pushUint32(len); }
-        for (let i = 0; i < len; i++) {
-          writeStr(keys[i]);
-          writeVal(val[keys[i]]);
-        }
+        const recId = nextRecId++ & 0x3f;
+        out.push(0xd4, 0x72, 0x40 | recId);
+        if (len <= 15) out.push(0x90 | len);
+        else if (len <= 0xffff) { out.push(0xdc); pushUint16(len); }
+        else { out.push(0xdd); pushUint32(len); }
+        for (let i = 0; i < len; i++) writeStr(keys[i]);
+        for (let i = 0; i < len; i++) writeVal(val[keys[i]]);
         return;
       }
       out.push(0xc0);
@@ -682,6 +683,12 @@ function registerTwfoxMainIpc(deps) {
       (upper === 'GET' && cleanPath === '/api/achievements/me')
     ) {
       return { status: 200, body: { success: true } };
+    }
+    if (upper === 'POST' && cleanPath === '/api/games/submit') {
+      return {
+        status: 200,
+        body: { success: false, error: { msg: 'Score not saved (no WiFi)' } }
+      };
     }
     return {
       status: 200,
