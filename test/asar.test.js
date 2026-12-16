@@ -811,3 +811,111 @@ test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and 
     fs.rmSync(tmpAssetsOnly, { recursive: true, force: true });
   }
 });
+
+test('registerTwfoxMainIpc reconnect-online flushes connections, avoids ERR_ABORTED offline loop, and reloads ignoring cache', async () => {
+  const { PassThrough } = require('node:stream');
+  const { registerTwfoxMainIpc } = require('../scripts/install');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-reconn-'));
+  try {
+    const handlers = new Map();
+    let protocolHandler = null;
+    let closeAllCalls = 0;
+    let reloadCalls = 0;
+    let fetchCount = 0;
+    let shouldAbort = true;
+    let failOnceThenOk = false;
+
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: { getPath: () => tmpDir, isReady: () => true },
+      session: {
+        defaultSession: {
+          async closeAllConnections() {
+            closeAllCalls += 1;
+          },
+          protocol: {
+            handle: (_s, fn) => {
+              protocolHandler = fn;
+            }
+          }
+        }
+      },
+      net: {
+        async fetch() {
+          fetchCount += 1;
+          if (shouldAbort) {
+            const err = new Error('net::ERR_ABORTED');
+            err.name = 'AbortError';
+            throw err;
+          }
+          if (failOnceThenOk && fetchCount === 2) {
+            throw new Error('transient socket reset');
+          }
+          return new Response('<html>live</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+      },
+      BrowserWindow: {
+        getAllWindows: () => [
+          {
+            webContents: {
+              getURL: () => 'https://tetr.io/',
+              reloadIgnoringCache: () => {
+                reloadCalls += 1;
+              }
+            }
+          }
+        ],
+        fromWebContents: () => null
+      },
+      https: {
+        get(_u, _o, cb) {
+          const res = new PassThrough();
+          res.statusCode = 200;
+          queueMicrotask(() => {
+            cb(res);
+            res.end();
+          });
+          return { on() {}, setTimeout() {} };
+        }
+      },
+      crypto: require('node:crypto'),
+      fs,
+      path,
+      offlineCacheDir: tmpDir
+    });
+
+    // Warm minimal cache so hasOfflineBootCache() would normally trigger on real offline errors
+    const homeOk = await (async () => {
+      shouldAbort = false;
+      const r = await protocolHandler(new Request('https://tetr.io/'));
+      await r.text();
+      await protocolHandler(new Request('https://tetr.io/js/tetrio.js?hv=1.2.3'));
+      await new Promise((res) => setTimeout(res, 25));
+      return true;
+    })();
+    assert.equal(homeOk, true);
+
+    // AbortError / ERR_ABORTED must never flip offlineMode = true
+    shouldAbort = true;
+    await assert.rejects(() => protocolHandler(new Request('https://tetr.io/')), /ERR_ABORTED/);
+    assert.equal((await handlers.get('twfoxtetrio-offline-status')()).offlineMode, false);
+
+    // reconnect-online flushes connections, sets grace window, and calls reloadIgnoringCache on tetr.io
+    shouldAbort = false;
+    fetchCount = 0;
+    failOnceThenOk = true;
+    const reconn = await handlers.get('twfoxtetrio-reconnect-online')(null, {});
+    assert.equal(reconn.ok, true);
+    assert.equal(closeAllCalls, 1);
+    assert.equal(reloadCalls, 1);
+
+    // Transient failure during grace window retries and stays online instead of looping into offline mode
+    fetchCount = 1;
+    const retried = await protocolHandler(new Request('https://tetr.io/'));
+    assert.equal(retried.status, 200);
+    assert.equal((await handlers.get('twfoxtetrio-offline-status')()).offlineMode, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

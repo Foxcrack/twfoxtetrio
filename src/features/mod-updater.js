@@ -118,7 +118,7 @@
     return '';
   }
 
-  const installedVersion = String(api.version || '0.6.29')
+  const installedVersion = String(api.version || '0.6.30')
     .trim()
     .replace(/^v/i, '');
 

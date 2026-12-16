@@ -379,8 +379,16 @@ function registerTwfoxMainIpc(deps) {
     bootedOffline: false,
     handlerRegistered: false,
     manifestLoaded: false,
+    reconnectGraceUntil: 0,
     manifest: { assets: {}, byPath: {}, api: {}, apiFiles: {}, updatedAt: 0 }
   };
+
+  function isAbortLikeError(err) {
+    if (!err) return false;
+    const name = err.name ? String(err.name) : '';
+    const msg = err.message ? String(err.message) : String(err);
+    return name === 'AbortError' || /ERR_ABORTED|aborted|canceled|cancelled/i.test(msg);
+  }
 
   function resolveOfflineCacheRoot() {
     if (d.offlineCacheDir) return String(d.offlineCacheDir);
@@ -943,6 +951,19 @@ function registerTwfoxMainIpc(deps) {
       }
       return res;
     } catch (err) {
+      if (isAbortLikeError(err)) {
+        throw err;
+      }
+      if (Date.now() < offlineState.reconnectGraceUntil && netFetch) {
+        await new Promise((r) => setTimeout(r, 250));
+        try {
+          return await netFetch(request, { bypassCustomProtocolHandlers: true });
+        } catch (retryErr) {
+          if (isAbortLikeError(retryErr) || (pathname !== '/' && pathname !== '/index.html')) {
+            throw retryErr;
+          }
+        }
+      }
       if (!hasOfflineBootCache()) {
         throw err;
       }
@@ -1032,17 +1053,37 @@ function registerTwfoxMainIpc(deps) {
     }
     offlineState.offlineMode = false;
     offlineState.bootedOffline = false;
-    notifyWindowsOfflineChanged();
-    const targetWin =
-      d.targetWindow ||
-      (ev && ev.sender && BrowserWindow && typeof BrowserWindow.fromWebContents === 'function'
-        ? BrowserWindow.fromWebContents(ev.sender)
-        : null) ||
-      (BrowserWindow && typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows()[0] : null);
-    if (targetWin && typeof targetWin.loadURL === 'function') {
+    offlineState.reconnectGraceUntil = Date.now() + 8000;
+    if (session && session.defaultSession && typeof session.defaultSession.closeAllConnections === 'function') {
       try {
-        targetWin.loadURL('https://tetr.io/');
+        await session.defaultSession.closeAllConnections();
       } catch (_) {}
+    }
+    notifyWindowsOfflineChanged();
+    if (!o.noNavigate) {
+      const targetWin =
+        d.targetWindow ||
+        (ev && ev.sender && BrowserWindow && typeof BrowserWindow.fromWebContents === 'function'
+          ? BrowserWindow.fromWebContents(ev.sender)
+          : null) ||
+        (BrowserWindow && typeof BrowserWindow.getAllWindows === 'function' ? BrowserWindow.getAllWindows()[0] : null);
+      if (targetWin) {
+        try {
+          const curUrl =
+            targetWin.webContents && typeof targetWin.webContents.getURL === 'function'
+              ? String(targetWin.webContents.getURL() || '')
+              : '';
+          if (
+            curUrl.startsWith('https://tetr.io') &&
+            targetWin.webContents &&
+            typeof targetWin.webContents.reloadIgnoringCache === 'function'
+          ) {
+            targetWin.webContents.reloadIgnoringCache();
+          } else if (typeof targetWin.loadURL === 'function') {
+            targetWin.loadURL('https://tetr.io/');
+          }
+        } catch (_) {}
+      }
     }
     return Object.assign({}, getOfflineStatusSnapshot(), { ok: true, online: true });
   });

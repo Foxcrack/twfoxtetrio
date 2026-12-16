@@ -4907,7 +4907,10 @@ test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and 
     const bar = doc.getElementById('twfoxtetrio-offline-bar');
     const barLabel = doc.getElementById('twfoxtetrio-offline-label');
     const barBtn = doc.getElementById('twfoxtetrio-offline-btn');
+    const offStyle = doc.getElementById('twfoxtetrio-offline-style');
     assert.ok(bar, 'Top offline bar must render');
+    assert.ok(offStyle && !offStyle.textContent.includes('cursor: wait') && !offStyle.textContent.includes('cursor: not-allowed'));
+    assert.ok(offStyle.textContent.includes('body.ingame.idlemouse #twfoxtetrio-offline-bar'));
     assert.equal(bar.classList.contains('hidden'), false);
     assert.equal(barLabel.textContent, 'OFFLINE MODE · SOLO & CONFIG');
     assert.equal(barBtn.textContent, 'CHECK WIFI CONNECTION');
@@ -5005,11 +5008,12 @@ test('offlineMode locks Multiplayer & Channel while allowing Solo & Config, and 
   }
 });
 
-test('offlineMode renders error.html launcher helper with cached offline button when file: protocol loads', async () => {
+test('offlineMode renders error.html launcher helper, hooks #retry to clear offline mode, and ignores stale navigator.onLine=false when main is online', async () => {
   let enterOfflineCalls = 0;
   let wifiCheckCalls = 0;
+  const reconnectArgs = [];
   const fileIpc = {
-    async invoke(channel) {
+    async invoke(channel, arg) {
       if (channel === 'twfoxtetrio-offline-status') {
         return { ok: true, offlineMode: false, bootedOffline: false, hasCache: true };
       }
@@ -5021,6 +5025,10 @@ test('offlineMode renders error.html launcher helper with cached offline button 
         wifiCheckCalls += 1;
         return { ok: true, online: false, hasCache: true };
       }
+      if (channel === 'twfoxtetrio-reconnect-online') {
+        reconnectArgs.push(arg);
+        return { ok: true, online: true, offlineMode: false };
+      }
       return null;
     }
   };
@@ -5031,6 +5039,9 @@ test('offlineMode renders error.html launcher helper with cached offline button 
     __TWFOX_DISABLE_OFFLINE_POLL__: true
   });
   const doc = env.context.document;
+  const retryEl = doc.createElement('div');
+  retryEl.setAttribute('id', 'retry');
+  env.body.appendChild(retryEl);
   const offlineMode = env.context.__TWFOX_INTERNAL__.offlineMode;
 
   try {
@@ -5042,12 +5053,43 @@ test('offlineMode renders error.html launcher helper with cached offline button 
     assert.ok(playOffBtn, 'error.html must offer PLAY OFFLINE button when cached');
     assert.ok(checkBtn, 'error.html must offer CHECK WIFI CONNECTION button');
 
+    retryEl.click();
     playOffBtn.click();
     checkBtn.click();
     await new Promise((r) => setTimeout(r, 15));
+    assert.deepEqual({ ...reconnectArgs[0] }, { force: true, noNavigate: true });
     assert.equal(enterOfflineCalls, 1);
     assert.equal(wifiCheckCalls, 1);
   } finally {
     offlineMode.destroy();
+  }
+
+  // Verify https boot with stale navigator.onLine === false but live WiFi probe does not re-lock into offline mode
+  const envStale = createFakeDomEnvironment('https:', {
+    IS_ELECTRON: true,
+    IPC: {
+      async invoke(ch) {
+        if (ch === 'twfoxtetrio-offline-status') {
+          return { ok: true, offlineMode: false, bootedOffline: false, hasCache: true };
+        }
+        if (ch === 'twfoxtetrio-check-wifi') {
+          return { ok: true, online: true, offlineMode: false, hasCache: true };
+        }
+        return null;
+      }
+    },
+    __TWFOX_DISABLE_OFFLINE_POLL__: true,
+    __TWFOX_UPDATE_CHECK_DELAY_MS__: 999999
+  });
+  envStale.context.navigator.onLine = false;
+  const off2 = envStale.context.__TWFOX_INTERNAL__.offlineMode;
+  try {
+    envStale.triggerDOMContentLoaded();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(off2.isOffline(), false, 'Live WiFi probe + online main state must not stay stuck offline due to stale navigator.onLine');
+  } finally {
+    off2.destroy();
+    if (envStale.context.__TWFOX_INTERNAL__.modUpdater) envStale.context.__TWFOX_INTERNAL__.modUpdater.destroy();
+    if (envStale.context.__TWFOX_INTERNAL__.i18nGlobal) envStale.context.__TWFOX_INTERNAL__.i18nGlobal.destroy();
   }
 });

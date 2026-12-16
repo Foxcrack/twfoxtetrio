@@ -159,7 +159,12 @@
       '  cursor: pointer;',
       '}',
       '.twfox-offline-btn:hover { background: #6b3b16; }',
-      '.twfox-offline-btn:disabled { opacity: 0.6; cursor: wait; }',
+      '.twfox-offline-btn:disabled { opacity: 0.6; cursor: default; }',
+      'body.ingame.idlemouse #' + BAR_ID + ',',
+      'body.ingame.idlemouse #' + BAR_ID + ' * {',
+      '  cursor: none !important;',
+      '  pointer-events: none !important;',
+      '}',
       '#' + BAR_ID + '.is-restored .twfox-offline-btn {',
       '  border-color: #36e07d;',
       '  background: #175c34;',
@@ -216,7 +221,7 @@
       'body.twfox-offline-mode #twfoxtetrio-card-multi {',
       '  opacity: 0.42 !important;',
       '  filter: grayscale(75%) !important;',
-      '  cursor: not-allowed !important;',
+      '  cursor: default !important;',
       '  position: relative;',
       '}',
       'body.twfox-offline-mode #play_multi::after,',
@@ -436,23 +441,32 @@
     }
   }
 
-  async function checkWifi() {
+  async function probeWifiRaw() {
+    let isOnline = false;
+    if (root.IPC && typeof root.IPC.invoke === 'function') {
+      const res = await root.IPC.invoke('twfoxtetrio-check-wifi');
+      isOnline = Boolean(res && res.online);
+      if (res && typeof res.hasCache === 'boolean') state.hasCache = res.hasCache;
+    } else {
+      const res = await probeViaFetchFallback();
+      isOnline = Boolean(res && res.online);
+    }
+    return isOnline;
+  }
+
+  async function checkWifi(opts) {
+    const silent = Boolean(opts && opts.silent);
     if (state.checking) return { online: false, busy: true };
-    state.checking = true;
-    state.checkFailed = false;
-    renderUi();
-    emit();
+    if (!silent) {
+      state.checking = true;
+      state.checkFailed = false;
+      renderUi();
+      emit();
+    }
 
     let isOnline = false;
     try {
-      if (root.IPC && typeof root.IPC.invoke === 'function') {
-        const res = await root.IPC.invoke('twfoxtetrio-check-wifi');
-        isOnline = Boolean(res && res.online);
-        if (res && typeof res.hasCache === 'boolean') state.hasCache = res.hasCache;
-      } else {
-        const res = await probeViaFetchFallback();
-        isOnline = Boolean(res && res.online);
-      }
+      isOnline = await probeWifiRaw();
     } catch (_) {
       isOnline = false;
     }
@@ -466,13 +480,15 @@
       if (!state.bootedOffline) {
         state.offline = false;
       }
-    } else {
+      renderUi();
+      emit();
+    } else if (!silent) {
       state.wifiRestored = false;
       state.checkFailed = true;
+      renderUi();
+      emit();
     }
 
-    renderUi();
-    emit();
     return { online: isOnline, state: getState() };
   }
 
@@ -520,7 +536,7 @@
         if (res && typeof res === 'object') {
           state.hasCache = Boolean(res.hasCache);
           state.bootedOffline = Boolean(res.bootedOffline);
-          const nextOffline = Boolean(res.offlineMode || browserOffline);
+          const nextOffline = Boolean(res.offlineMode);
           if (nextOffline && !state.offline) {
             state.wifiRestored = false;
             state.dismissed = false;
@@ -528,6 +544,19 @@
           state.offline = nextOffline;
           renderUi();
           emit();
+          if (!nextOffline && browserOffline) {
+            probeWifiRaw()
+              .then((online) => {
+                if (!online && !state.offline) {
+                  state.offline = true;
+                  state.wifiRestored = false;
+                  state.dismissed = false;
+                  renderUi();
+                  emit();
+                }
+              })
+              .catch(() => {});
+          }
           return getState();
         }
       } catch (_) {}
@@ -612,6 +641,22 @@
 
     box.appendChild(msg);
     box.appendChild(actions);
+
+    const retryBtn = doc.getElementById('retry');
+    if (retryBtn && !retryBtn.__twfoxRetryBound && typeof retryBtn.addEventListener === 'function') {
+      retryBtn.__twfoxRetryBound = true;
+      retryBtn.addEventListener(
+        'click',
+        function () {
+          if (root.IPC && typeof root.IPC.invoke === 'function') {
+            try {
+              root.IPC.invoke('twfoxtetrio-reconnect-online', { force: true, noNavigate: true });
+            } catch (_) {}
+          }
+        },
+        true
+      );
+    }
   }
 
   function installEventListeners() {
@@ -677,7 +722,7 @@
     if (!pollTimer && typeof root.setInterval === 'function' && !root.__TWFOX_DISABLE_OFFLINE_POLL__) {
       pollTimer = root.setInterval(function () {
         if (state.offline && !state.wifiRestored && !state.checking) {
-          checkWifi();
+          checkWifi({ silent: true });
         }
       }, 20000);
       if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
