@@ -22,15 +22,28 @@
     lastCheckedAt: 0
   };
 
+  const OFFLINE_CONFIRM_DELAY_MS =
+    typeof root.__TWFOX_OFFLINE_CONFIRM_DELAY_MS__ === 'number' && root.__TWFOX_OFFLINE_CONFIRM_DELAY_MS__ >= 0
+      ? root.__TWFOX_OFFLINE_CONFIRM_DELAY_MS__
+      : 6000;
+
   const listeners = new Set();
   let initialized = false;
   let toastTimer = null;
   let pollTimer = null;
+  let pendingOfflineTimer = null;
   let runtimeUnsub = null;
   let captureClickHandler = null;
   let onOnlineHandler = null;
   let onOfflineHandler = null;
   let onIpcChangedHandler = null;
+
+  function clearPendingOfflineTimer() {
+    if (pendingOfflineTimer && typeof root.clearTimeout === 'function') {
+      root.clearTimeout(pendingOfflineTimer);
+    }
+    pendingOfflineTimer = null;
+  }
 
   function getI18nLogic() {
     const bag = root.__TWFOX_INTERNAL__ || internals;
@@ -474,6 +487,7 @@
     state.checking = false;
     state.lastCheckedAt = Date.now();
     if (isOnline) {
+      clearPendingOfflineTimer();
       state.wifiRestored = true;
       state.checkFailed = false;
       state.dismissed = false;
@@ -677,19 +691,50 @@
     if (typeof root.addEventListener === 'function') {
       if (!onOfflineHandler) {
         onOfflineHandler = function () {
-          state.offline = true;
-          state.wifiRestored = false;
-          state.dismissed = false;
-          state.checkFailed = false;
-          renderUi();
-          emit();
+          if (state.offline || pendingOfflineTimer) return;
+          if (typeof root.setTimeout !== 'function') {
+            state.offline = true;
+            state.wifiRestored = false;
+            state.dismissed = false;
+            state.checkFailed = false;
+            renderUi();
+            emit();
+            return;
+          }
+          pendingOfflineTimer = root.setTimeout(function () {
+            pendingOfflineTimer = null;
+            if (state.offline) return;
+            probeWifiRaw()
+              .then(function (isOnline) {
+                if (isOnline || state.offline) return;
+                state.offline = true;
+                state.wifiRestored = false;
+                state.dismissed = false;
+                state.checkFailed = false;
+                renderUi();
+                emit();
+              })
+              .catch(function () {
+                if (state.offline) return;
+                state.offline = true;
+                state.wifiRestored = false;
+                state.dismissed = false;
+                state.checkFailed = false;
+                renderUi();
+                emit();
+              });
+          }, OFFLINE_CONFIRM_DELAY_MS);
+          if (pendingOfflineTimer && typeof pendingOfflineTimer.unref === 'function') {
+            pendingOfflineTimer.unref();
+          }
         };
         root.addEventListener('offline', onOfflineHandler);
       }
       if (!onOnlineHandler) {
         onOnlineHandler = function () {
+          clearPendingOfflineTimer();
           if (state.offline || state.bootedOffline) {
-            checkWifi();
+            checkWifi({ silent: true });
           }
         };
         root.addEventListener('online', onOnlineHandler);
@@ -751,6 +796,7 @@
 
   function destroy() {
     initialized = false;
+    clearPendingOfflineTimer();
     if (pollTimer && typeof root.clearInterval === 'function') {
       root.clearInterval(pollTimer);
       pollTimer = null;

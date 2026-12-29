@@ -5093,3 +5093,67 @@ test('offlineMode renders error.html launcher helper, hooks #retry to clear offl
     if (envStale.context.__TWFOX_INTERNAL__.i18nGlobal) envStale.context.__TWFOX_INTERNAL__.i18nGlobal.destroy();
   }
 });
+
+test('offlineMode debounces browser offline events before locking UI and ignores brief drops', async () => {
+  const winListeners = new Map();
+  let probeOnline = false;
+  let probeCalls = 0;
+
+  const env = createFakeDomEnvironment('https:', {
+    IS_ELECTRON: true,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+    IPC: {
+      async invoke(ch) {
+        if (ch === 'twfoxtetrio-offline-status') {
+          return { ok: true, offlineMode: false, bootedOffline: false, hasCache: true };
+        }
+        if (ch === 'twfoxtetrio-check-wifi') {
+          probeCalls += 1;
+          return { ok: true, online: probeOnline, offlineMode: !probeOnline, hasCache: true };
+        }
+        return null;
+      }
+    },
+    __TWFOX_DISABLE_OFFLINE_POLL__: true,
+    __TWFOX_OFFLINE_CONFIRM_DELAY_MS__: 50,
+    __TWFOX_UPDATE_CHECK_DELAY_MS__: 999999
+  });
+
+  const emitWin = (type) => {
+    for (const fn of winListeners.get(type) || []) fn({ type });
+  };
+  const offlineMode = env.context.__TWFOX_INTERNAL__.offlineMode;
+  try {
+    env.triggerDOMContentLoaded();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(offlineMode.isOffline(), false);
+
+    // Brief drop: offline then online before grace window expires -> stays online without even showing banner
+    emitWin('offline');
+    assert.equal(offlineMode.isOffline(), false, 'Must NOT lock into offline mode instantaneously at 0ms');
+    emitWin('online');
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(offlineMode.isOffline(), false);
+    assert.equal(probeCalls, 0);
+
+    // Persistent drop: offline past delay + probe confirms offline -> transitions to offline mode
+    emitWin('offline');
+    assert.equal(offlineMode.isOffline(), false);
+    await new Promise((r) => setTimeout(r, 90));
+    assert.equal(probeCalls, 1);
+    assert.equal(offlineMode.isOffline(), true);
+  } finally {
+    offlineMode.destroy();
+    if (env.context.__TWFOX_INTERNAL__.modUpdater) env.context.__TWFOX_INTERNAL__.modUpdater.destroy();
+    if (env.context.__TWFOX_INTERNAL__.i18nGlobal) env.context.__TWFOX_INTERNAL__.i18nGlobal.destroy();
+  }
+});

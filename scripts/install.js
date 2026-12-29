@@ -373,7 +373,19 @@ function registerTwfoxMainIpc(deps) {
   if (!ipcMain || !https || !fs || !path) return;
 
   const SELF_UPDATE_RAW_BASE = 'https://raw.githubusercontent.com/Foxcrack/twfoxtetrio/main/';
-  const OFFLINE_CACHE_MAX_ASSET_BYTES = 32 * 1024 * 1024;
+  const OFFLINE_CACHE_MAX_ASSET_BYTES = 24 * 1024 * 1024;
+  const OFFLINE_CACHE_MAX_BGM_BYTES = 4 * 1024 * 1024;
+  const MAX_CONCURRENT_CACHE_WRITES = 4;
+  const OFFLINE_CONFIRM_DELAY_MS =
+    d.offlineConfirmDelayMs !== undefined && Number(d.offlineConfirmDelayMs) >= 0
+      ? Number(d.offlineConfirmDelayMs)
+      : 1500;
+  const MANIFEST_DEBOUNCE_MS =
+    d.manifestDebounceMs !== undefined && Number(d.manifestDebounceMs) >= 0
+      ? Number(d.manifestDebounceMs)
+      : 600;
+  let activeCacheWrites = 0;
+  let manifestSaveTimer = null;
   const offlineState = {
     offlineMode: false,
     bootedOffline: false,
@@ -382,6 +394,26 @@ function registerTwfoxMainIpc(deps) {
     reconnectGraceUntil: 0,
     manifest: { assets: {}, byPath: {}, api: {}, apiFiles: {}, updatedAt: 0 }
   };
+
+  function writeFileAsync(targetPath, data) {
+    if (fs.promises && typeof fs.promises.writeFile === 'function') {
+      return fs.promises.writeFile(targetPath, data).catch(() => {});
+    }
+    try {
+      fs.writeFileSync(targetPath, data);
+    } catch (_) {}
+    return Promise.resolve();
+  }
+
+  function unlinkFileAsync(targetPath) {
+    if (fs.promises && typeof fs.promises.unlink === 'function') {
+      return fs.promises.unlink(targetPath).catch(() => {});
+    }
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch (_) {}
+    return Promise.resolve();
+  }
 
   function isAbortLikeError(err) {
     if (!err) return false;
@@ -450,8 +482,44 @@ function registerTwfoxMainIpc(deps) {
     try {
       offlineState.manifest.updatedAt = Date.now();
       const manifestPath = path.join(rootDir, 'manifest.json');
-      fs.writeFileSync(manifestPath, JSON.stringify(offlineState.manifest), 'utf8');
+      const raw = JSON.stringify(offlineState.manifest);
+      if (fs.promises && typeof fs.promises.writeFile === 'function') {
+        fs.promises.writeFile(manifestPath, raw, 'utf8').catch(() => {});
+      } else {
+        fs.writeFileSync(manifestPath, raw, 'utf8');
+      }
     } catch (_) {}
+  }
+
+  function scheduleSaveOfflineManifest() {
+    if (MANIFEST_DEBOUNCE_MS === 0) {
+      saveOfflineManifest();
+      return;
+    }
+    if (manifestSaveTimer) return;
+    manifestSaveTimer = setTimeout(() => {
+      manifestSaveTimer = null;
+      saveOfflineManifest();
+    }, MANIFEST_DEBOUNCE_MS);
+    if (manifestSaveTimer && typeof manifestSaveTimer.unref === 'function') {
+      manifestSaveTimer.unref();
+    }
+  }
+
+  if (app && typeof app.on === 'function') {
+    app.on('before-quit', () => {
+      if (manifestSaveTimer) {
+        clearTimeout(manifestSaveTimer);
+        manifestSaveTimer = null;
+        try {
+          const rootDir = ensureOfflineDirs();
+          if (rootDir) {
+            offlineState.manifest.updatedAt = Date.now();
+            fs.writeFileSync(path.join(rootDir, 'manifest.json'), JSON.stringify(offlineState.manifest), 'utf8');
+          }
+        } catch (_) {}
+      }
+    });
   }
 
   function isCacheableTetrioAssetPath(pathname) {
@@ -733,30 +801,55 @@ function registerTwfoxMainIpc(deps) {
     }
   }
 
+  function isAssetAlreadyCached(urlObj) {
+    try {
+      const m = loadOfflineManifest();
+      const pathname = urlObj.pathname || '/';
+      const exactKey = pathname + (urlObj.search || '');
+      const entry = m.assets && m.assets[exactKey];
+      if (!entry || !entry.file) return false;
+      const rootDir = resolveOfflineCacheRoot();
+      if (!rootDir) return false;
+      return fs.existsSync(path.join(rootDir, 'assets', path.basename(entry.file)));
+    } catch (_) {
+      return false;
+    }
+  }
+
   function cacheAssetBuffer(urlObj, contentType, buf) {
-    if (!buf || buf.length === 0 || buf.length > OFFLINE_CACHE_MAX_ASSET_BYTES) return;
+    if (!buf || buf.length === 0 || buf.length > OFFLINE_CACHE_MAX_ASSET_BYTES) return Promise.resolve();
     const rootDir = ensureOfflineDirs();
-    if (!rootDir) return;
+    if (!rootDir) return Promise.resolve();
     const pathname = urlObj.pathname || '/';
     const exactKey = pathname + (urlObj.search || '');
     const fileName = hashOfflineKey(exactKey) + '.bin';
-    try {
-      fs.writeFileSync(path.join(rootDir, 'assets', fileName), buf);
-      const m = loadOfflineManifest();
-      m.assets[exactKey] = {
-        file: fileName,
-        contentType: String(contentType || 'application/octet-stream'),
-        pathname,
-        size: buf.length,
-        updatedAt: Date.now()
-      };
-      m.byPath[pathname] = exactKey;
-      saveOfflineManifest();
-    } catch (_) {}
+    const targetFile = path.join(rootDir, 'assets', fileName);
+    return writeFileAsync(targetFile, buf).then(() => {
+      try {
+        const m = loadOfflineManifest();
+        const prevKey = m.byPath && m.byPath[pathname];
+        if (prevKey && prevKey !== exactKey && m.assets && m.assets[prevKey]) {
+          const oldFile = m.assets[prevKey].file;
+          delete m.assets[prevKey];
+          if (oldFile && oldFile !== fileName) {
+            unlinkFileAsync(path.join(rootDir, 'assets', path.basename(oldFile)));
+          }
+        }
+        m.assets[exactKey] = {
+          file: fileName,
+          contentType: String(contentType || 'application/octet-stream'),
+          pathname,
+          size: buf.length,
+          updatedAt: Date.now()
+        };
+        m.byPath[pathname] = exactKey;
+        scheduleSaveOfflineManifest();
+      } catch (_) {}
+    });
   }
 
   function cacheApiPayload(slot, contentType, rawBuf) {
-    if (!slot || !rawBuf || rawBuf.length === 0) return;
+    if (!slot || !rawBuf || rawBuf.length === 0) return Promise.resolve();
     const ct = String(contentType || '').toLowerCase();
     const m = loadOfflineManifest();
     if (ct.includes('json')) {
@@ -765,25 +858,29 @@ function registerTwfoxMainIpc(deps) {
         if (slot === 'user_me') {
           parsed = sanitizeUserMePayload(parsed);
         }
-        if (!parsed || typeof parsed !== 'object') return;
+        if (!parsed || typeof parsed !== 'object') return Promise.resolve();
         m.api[slot] = parsed;
-        saveOfflineManifest();
+        scheduleSaveOfflineManifest();
       } catch (_) {}
-      return;
+      return Promise.resolve();
     }
     const rootDir = ensureOfflineDirs();
-    if (!rootDir) return;
+    if (!rootDir) return Promise.resolve();
     const fileName = String(slot).replace(/[^a-z0-9_-]/gi, '_') + '.bin';
-    try {
-      fs.writeFileSync(path.join(rootDir, 'api', fileName), rawBuf);
-      m.apiFiles[slot] = {
-        file: fileName,
-        contentType: String(contentType || 'application/vnd.osk.theorypack'),
-        size: rawBuf.length,
-        updatedAt: Date.now()
-      };
-      saveOfflineManifest();
-    } catch (_) {}
+    return writeFileAsync(path.join(rootDir, 'api', fileName), rawBuf).then(() => {
+      try {
+        const curBuildId = slot === 'environment' ? extractBuildIdFromManifest(m) : '';
+        const meta = {
+          file: fileName,
+          contentType: String(contentType || 'application/vnd.osk.theorypack'),
+          size: rawBuf.length,
+          updatedAt: Date.now()
+        };
+        if (curBuildId && curBuildId !== 'offline-local') meta.buildId = curBuildId;
+        m.apiFiles[slot] = meta;
+        scheduleSaveOfflineManifest();
+      } catch (_) {}
+    });
   }
 
   function findCachedApiBinary(slot) {
@@ -835,7 +932,18 @@ function registerTwfoxMainIpc(deps) {
       const slot = String(method || 'GET').toUpperCase() === 'GET' ? getCacheableApiSlot(pathname) : null;
       if (slot) {
         const binHit = findCachedApiBinary(slot);
-        if (binHit && (wantsTheorypack || !String(binHit.entry.contentType || '').toLowerCase().includes('theorypack'))) {
+        const curBuildId = slot === 'environment' ? extractBuildIdFromManifest(loadOfflineManifest()) : '';
+        const buildMismatch =
+          slot === 'environment' &&
+          binHit &&
+          binHit.entry.buildId &&
+          curBuildId &&
+          binHit.entry.buildId !== curBuildId;
+        if (
+          binHit &&
+          !buildMismatch &&
+          (wantsTheorypack || !String(binHit.entry.contentType || '').toLowerCase().includes('theorypack'))
+        ) {
           try {
             const rawBuf = fs.readFileSync(binHit.filePath);
             return new ResponseCtor(rawBuf, {
@@ -937,16 +1045,35 @@ function registerTwfoxMainIpc(deps) {
         const contentType =
           res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') : '';
         const apiSlot = getCacheableApiSlot(pathname);
-        if (apiSlot) {
+        if (apiSlot && activeCacheWrites < MAX_CONCURRENT_CACHE_WRITES) {
+          activeCacheWrites += 1;
           const clonedApi = res.clone();
           Promise.resolve(clonedApi.arrayBuffer())
             .then((ab) => cacheApiPayload(apiSlot, contentType || 'application/vnd.osk.theorypack', Buffer.from(ab)))
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+              activeCacheWrites = Math.max(0, activeCacheWrites - 1);
+            });
         } else if (!hasRange && isCacheableTetrioAssetPath(pathname)) {
-          const clonedAsset = res.clone();
-          Promise.resolve(clonedAsset.arrayBuffer())
-            .then((ab) => cacheAssetBuffer(urlObj, contentType || 'application/octet-stream', Buffer.from(ab)))
-            .catch(() => {});
+          const isRootDoc = pathname === '/' || pathname === '/index.html';
+          const contentLenRaw =
+            res.headers && typeof res.headers.get === 'function' ? Number(res.headers.get('content-length') || 0) : 0;
+          const tooLargeBgm = pathname.startsWith('/res/bgm/') && contentLenRaw > OFFLINE_CACHE_MAX_BGM_BYTES;
+          const alreadyCached = !isRootDoc && isAssetAlreadyCached(urlObj);
+          if (!tooLargeBgm && !alreadyCached && activeCacheWrites < MAX_CONCURRENT_CACHE_WRITES) {
+            activeCacheWrites += 1;
+            const clonedAsset = res.clone();
+            Promise.resolve(clonedAsset.arrayBuffer())
+              .then((ab) => {
+                const buf = Buffer.from(ab);
+                if (pathname.startsWith('/res/bgm/') && buf.length > OFFLINE_CACHE_MAX_BGM_BYTES) return;
+                return cacheAssetBuffer(urlObj, contentType || 'application/octet-stream', buf);
+              })
+              .catch(() => {})
+              .finally(() => {
+                activeCacheWrites = Math.max(0, activeCacheWrites - 1);
+              });
+          }
         }
       }
       return res;
@@ -954,12 +1081,13 @@ function registerTwfoxMainIpc(deps) {
       if (isAbortLikeError(err)) {
         throw err;
       }
+      const isRootNav = pathname === '/' || pathname === '/index.html';
       if (Date.now() < offlineState.reconnectGraceUntil && netFetch) {
         await new Promise((r) => setTimeout(r, 250));
         try {
           return await netFetch(request, { bypassCustomProtocolHandlers: true });
         } catch (retryErr) {
-          if (isAbortLikeError(retryErr) || (pathname !== '/' && pathname !== '/index.html')) {
+          if (isAbortLikeError(retryErr) || !isRootNav) {
             throw retryErr;
           }
         }
@@ -967,9 +1095,25 @@ function registerTwfoxMainIpc(deps) {
       if (!hasOfflineBootCache()) {
         throw err;
       }
+      if (netFetch && OFFLINE_CONFIRM_DELAY_MS > 0) {
+        await new Promise((r) => setTimeout(r, OFFLINE_CONFIRM_DELAY_MS));
+        try {
+          return await netFetch(request, { bypassCustomProtocolHandlers: true });
+        } catch (confirmErr) {
+          if (isAbortLikeError(confirmErr)) {
+            throw confirmErr;
+          }
+        }
+      }
+      if (!isRootNav) {
+        const probe = await probeLiveWifi();
+        if (probe && probe.online) {
+          throw err;
+        }
+      }
       const prevMode = offlineState.offlineMode;
       offlineState.offlineMode = true;
-      if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      if (method === 'GET' && isRootNav) {
         offlineState.bootedOffline = true;
       }
       if (!prevMode) {
@@ -1002,7 +1146,24 @@ function registerTwfoxMainIpc(deps) {
   }
 
   function probeLiveWifi() {
+    const probeTimeoutMs =
+      d.wifiProbeTimeoutMs !== undefined && Number(d.wifiProbeTimeoutMs) > 0
+        ? Number(d.wifiProbeTimeoutMs)
+        : 4500;
     return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        resolve(result);
+      }
+      timer = setTimeout(() => finish({ online: false, status: 0 }), probeTimeoutMs);
+      if (timer && typeof timer.unref === 'function') timer.unref();
       try {
         const req = https.get(
           'https://tetr.io/api/server/environment',
@@ -1016,18 +1177,20 @@ function registerTwfoxMainIpc(deps) {
           (res) => {
             const status = Number(res && res.statusCode) || 0;
             if (res && typeof res.resume === 'function') res.resume();
-            resolve({ online: status >= 200 && status < 500, status });
+            finish({ online: status >= 200 && status < 500, status });
           }
         );
-        req.on('error', () => resolve({ online: false, status: 0 }));
-        if (typeof req.setTimeout === 'function') {
-          req.setTimeout(4500, () => {
+        if (req && typeof req.on === 'function') {
+          req.on('error', () => finish({ online: false, status: 0 }));
+        }
+        if (req && typeof req.setTimeout === 'function') {
+          req.setTimeout(probeTimeoutMs, () => {
             try { req.destroy(); } catch (_) {}
-            resolve({ online: false, status: 0 });
+            finish({ online: false, status: 0 });
           });
         }
       } catch (_) {
-        resolve({ online: false, status: 0 });
+        finish({ online: false, status: 0 });
       }
     });
   }

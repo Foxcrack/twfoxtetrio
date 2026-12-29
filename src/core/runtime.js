@@ -29,15 +29,15 @@
   const DEFAULT_ZEN_QP_MODS = zenQpLogic
     ? zenQpLogic.createEmptySelection()
     : {
-        expert: 'off',
-        nohold: 'off',
-        messy: 'off',
-        gravity: 'off',
-        volatile: 'off',
-        doublehole: 'off',
-        invisible: 'off',
-        allspin: 'off'
-      };
+      expert: 'off',
+      nohold: 'off',
+      messy: 'off',
+      gravity: 'off',
+      volatile: 'off',
+      doublehole: 'off',
+      invisible: 'off',
+      allspin: 'off'
+    };
 
   const DEFAULT_CONFIG = {
     blitzTracker: {
@@ -106,7 +106,7 @@
       if (!raw) return base;
       const parsed = JSON.parse(raw);
       applyConfigPatch(base, parsed);
-    } catch (_) {}
+    } catch (_) { }
     return base;
   }
 
@@ -115,7 +115,7 @@
       if (root.localStorage) {
         root.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(cfg));
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   let config = loadConfig();
@@ -174,7 +174,7 @@
       try {
         const stored = root.localStorage ? root.localStorage.getItem(anonStorageKey) : null;
         return parser(stored);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     return 0;
@@ -224,7 +224,7 @@
           emitState();
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }
 
   function maybePersistAnonZenithResult() {
@@ -249,7 +249,7 @@
         if (root.localStorage) {
           root.localStorage.setItem(key, quickPlayLogic.formatAltitude(finalAlt, true));
         }
-      } catch (_) {}
+      } catch (_) { }
       if (isEx) state.bestZenithExAltitude = finalAlt;
       else state.bestZenithAltitude = finalAlt;
     }
@@ -278,7 +278,7 @@
           if (root.localStorage) {
             root.localStorage.setItem(ANON_BLITZ_PB_KEY, String(finalScore));
           }
-        } catch (_) {}
+        } catch (_) { }
         state.bestScore = finalScore;
       }
       return;
@@ -296,7 +296,7 @@
           if (root.localStorage) {
             root.localStorage.setItem(ANON_40L_PB_KEY, fortyLinesLogic.formatTimeMs(finalMs));
           }
-        } catch (_) {}
+        } catch (_) { }
         state.bestTimeMs = finalMs;
       }
     }
@@ -363,8 +363,8 @@
     refreshSelfUsername();
     state.leaderboard = state.inMultiplayer
       ? rosterTracker.sample(state.selfUsername, {
-          useScoreboard: Boolean(state.inZenith && config.multiplayerLeaderboard.includeQuickPlay)
-        })
+        useScoreboard: Boolean(state.inZenith && config.multiplayerLeaderboard.includeQuickPlay)
+      })
       : [];
     sampleZenithProgress();
   }
@@ -471,7 +471,7 @@
           currentPaq = wrapPaqTarget(nextVal);
         }
       });
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function installLocaleHook() {
@@ -502,7 +502,7 @@
         value: true,
         enumerable: false
       });
-    } catch (_) {}
+    } catch (_) { }
 
     Number.prototype.toLocaleString = wrappedToLocaleString;
   }
@@ -535,7 +535,7 @@
         value: true,
         enumerable: false
       });
-    } catch (_) {}
+    } catch (_) { }
 
     String.prototype.padStart = wrappedPadStart;
   }
@@ -740,7 +740,7 @@
         value: true,
         enumerable: false
       });
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function attachZenGameWrapper(wrapper) {
@@ -775,7 +775,7 @@
     if (typeof wrapper.loadZenConfig === 'function') {
       try {
         wrapper.loadZenConfig();
-      } catch (_) {}
+      } catch (_) { }
     }
     installZenSetoptionsHooks(wrapper);
     setPracticeZenPanelVisibility(true);
@@ -800,8 +800,8 @@
     const isOfflineNow = () =>
       Boolean(
         root.__TWFOX_OFFLINE__ &&
-          typeof root.__TWFOX_OFFLINE__.isOffline === 'function' &&
-          root.__TWFOX_OFFLINE__.isOffline()
+        typeof root.__TWFOX_OFFLINE__.isOffline === 'function' &&
+        root.__TWFOX_OFFLINE__.isOffline()
       );
 
     if (typeof znm.ScoreToZenProgress === 'function') {
@@ -876,7 +876,7 @@
         value: true,
         enumerable: false
       });
-    } catch (_) {}
+    } catch (_) { }
 
     ctx.ctm.UpdateCounter = wrappedUpdateCounter;
   }
@@ -895,7 +895,7 @@
       if (holder && holder.holderstate && Number.isFinite(holder.holderstate.oy)) {
         curOy = holder.holderstate.oy;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       if (raceBoardTransform && state.inZenith) {
@@ -903,7 +903,7 @@
       } else {
         origLoc.call(wrapper, 0, curOy, 1, false);
       }
-    } catch (_) {}
+    } catch (_) { }
   }
 
   function attachLocalBoardTransformHook(value) {
@@ -939,7 +939,7 @@
           value: true,
           enumerable: false
         });
-      } catch (_) {}
+      } catch (_) { }
 
       value.location = wrappedLocation;
     }
@@ -973,7 +973,7 @@
         value: true,
         enumerable: false
       });
-    } catch (_) {}
+    } catch (_) { }
 
     Map.prototype.set = wrappedMapSet;
   }
@@ -1191,7 +1191,7 @@
   }
 
   const api = {
-    version: '0.6.30',
+    version: '0.6.31',
     getState() {
       refreshSelfUsername();
       return {
@@ -1239,7 +1239,7 @@
           lastGameWrapper.self.gom.Forfeit();
           aborted = true;
         }
-      } catch (_) {}
+      } catch (_) { }
       if (exitPracticeZenSession(false)) {
         aborted = true;
       }
@@ -1287,7 +1287,7 @@
       return this.getConfig();
     },
     subscribe(listener) {
-      if (typeof listener !== 'function') return function () {};
+      if (typeof listener !== 'function') return function () { };
       listeners.add(listener);
       listener(this.getState(), config);
       return function () {

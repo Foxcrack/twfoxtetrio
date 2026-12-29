@@ -605,7 +605,9 @@ test('registerTwfoxMainIpc offline protocol caches TETR.IO assets online and ser
       crypto: require('node:crypto'),
       fs,
       path,
-      offlineCacheDir: tmpCache
+      offlineCacheDir: tmpCache,
+      offlineConfirmDelayMs: 5,
+      manifestDebounceMs: 5
     };
 
     registerTwfoxMainIpc(mockDeps);
@@ -708,11 +710,26 @@ test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and 
           return new Response('', { status: 404 });
         }
       },
-      https: { get: () => new PassThrough() },
+      https: {
+        get(_u, _o, cb) {
+          const errCbs = [];
+          const reqObj = {
+            on(ev, fn) { if (ev === 'error') errCbs.push(fn); },
+            setTimeout() {},
+            destroy() {}
+          };
+          queueMicrotask(() => errCbs.forEach((fn) => fn(new Error('ENOTFOUND'))));
+          void cb;
+          return reqObj;
+        }
+      },
       crypto: require('node:crypto'),
       fs,
       path,
-      offlineCacheDir: tmpBin
+      offlineCacheDir: tmpBin,
+      offlineConfirmDelayMs: 5,
+      manifestDebounceMs: 5,
+      wifiProbeTimeoutMs: 50
     });
 
     await (await protocolHandler(new Request('https://tetr.io/'))).text();
@@ -756,11 +773,26 @@ test('registerTwfoxMainIpc caches binary application/vnd.osk.theorypack API and 
           return new Response('', { status: 404 });
         }
       },
-      https: { get: () => new PassThrough() },
+      https: {
+        get(_u, _o, cb) {
+          const errCbs = [];
+          const reqObj = {
+            on(ev, fn) { if (ev === 'error') errCbs.push(fn); },
+            setTimeout() {},
+            destroy() {}
+          };
+          queueMicrotask(() => errCbs.forEach((fn) => fn(new Error('ENOTFOUND'))));
+          void cb;
+          return reqObj;
+        }
+      },
       crypto: require('node:crypto'),
       fs,
       path,
-      offlineCacheDir: tmpAssetsOnly
+      offlineCacheDir: tmpAssetsOnly,
+      offlineConfirmDelayMs: 5,
+      manifestDebounceMs: 5,
+      wifiProbeTimeoutMs: 50
     });
 
     await (await protocolHandler(new Request('https://tetr.io/'))).text();
@@ -882,7 +914,9 @@ test('registerTwfoxMainIpc reconnect-online flushes connections, avoids ERR_ABOR
       crypto: require('node:crypto'),
       fs,
       path,
-      offlineCacheDir: tmpDir
+      offlineCacheDir: tmpDir,
+      offlineConfirmDelayMs: 5,
+      manifestDebounceMs: 5
     });
 
     // Warm minimal cache so hasOfflineBootCache() would normally trigger on real offline errors
@@ -915,6 +949,124 @@ test('registerTwfoxMainIpc reconnect-online flushes connections, avoids ERR_ABOR
     const retried = await protocolHandler(new Request('https://tetr.io/'));
     assert.equal(retried.status, 200);
     assert.equal((await handlers.get('twfoxtetrio-offline-status')()).offlineMode, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('registerTwfoxMainIpc deduplicates asset clones, ignores stale env buildId, and avoids flipping offline on single subresource hiccup', async () => {
+  const { PassThrough } = require('node:stream');
+  const { registerTwfoxMainIpc } = require('../scripts/install');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twfox-freeze-fix-'));
+  try {
+    const handlers = new Map();
+    let protocolHandler = null;
+    let cloneCalls = 0;
+    let failSubresource = false;
+    let onlineNet = true;
+    let probeOnline = true;
+    const staleEnvBin = Buffer.from([0xd4, 0x72, 0x40, 0x91, 0xa7, ...Buffer.from('success'), 0xc3]);
+
+    const mkTrackedResponse = (body, ct) => {
+      const r = new Response(body, { status: 200, headers: { 'content-type': ct } });
+      const origClone = r.clone.bind(r);
+      r.clone = () => {
+        cloneCalls += 1;
+        return origClone();
+      };
+      return r;
+    };
+
+    registerTwfoxMainIpc({
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+      app: { getPath: () => tmpDir, isReady: () => true },
+      session: { defaultSession: { protocol: { handle: (_s, fn) => { protocolHandler = fn; } } } },
+      net: {
+        async fetch(req) {
+          const url = typeof req === 'string' ? req : req.url;
+          if (!onlineNet) throw new Error('ERR_INTERNET_DISCONNECTED');
+          if (failSubresource && url.includes('/res/icon/flaky.png')) {
+            throw new Error('transient reset');
+          }
+          if (url === 'https://tetr.io/') {
+            return mkTrackedResponse('<html>TETR.IO</html>', 'text/html');
+          }
+          if (url.includes('/js/tetrio.js?hv=old.cy.20261228T000000')) {
+            return mkTrackedResponse('/* old */', 'application/javascript');
+          }
+          if (url.includes('/js/tetrio.js?hv=new.cy.20261229T052018')) {
+            return mkTrackedResponse('/* new */', 'application/javascript');
+          }
+          if (url === 'https://tetr.io/api/server/environment') {
+            return mkTrackedResponse(staleEnvBin, 'application/vnd.osk.theorypack');
+          }
+          if (url.includes('/res/icon/cached.png')) {
+            return mkTrackedResponse('PNGDATA', 'image/png');
+          }
+          return new Response('', { status: 404 });
+        }
+      },
+      https: {
+        get(_u, _o, cb) {
+          const errCbs = [];
+          const reqObj = {
+            on(ev, fn) { if (ev === 'error') errCbs.push(fn); },
+            setTimeout() {},
+            destroy() {}
+          };
+          queueMicrotask(() => {
+            if (!probeOnline) {
+              errCbs.forEach((fn) => fn(new Error('ENOTFOUND')));
+              return;
+            }
+            const res = new PassThrough();
+            res.statusCode = 200;
+            cb(res);
+            res.end();
+          });
+          return reqObj;
+        }
+      },
+      crypto: require('node:crypto'),
+      fs,
+      path,
+      offlineCacheDir: tmpDir,
+      offlineConfirmDelayMs: 5,
+      manifestDebounceMs: 5
+    });
+
+    // Warm root + old tetrio.js + old environment.bin + cached.png
+    await (await protocolHandler(new Request('https://tetr.io/'))).text();
+    await (await protocolHandler(new Request('https://tetr.io/js/tetrio.js?hv=old.cy.20261228T000000'))).text();
+    await new Promise((r) => setTimeout(r, 25));
+    await (await protocolHandler(new Request('https://tetr.io/api/server/environment', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }))).arrayBuffer();
+    await (await protocolHandler(new Request('https://tetr.io/res/icon/cached.png'))).text();
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Repeat request for already-cached static asset must NOT call res.clone() again
+    const clonesBefore = cloneCalls;
+    await (await protocolHandler(new Request('https://tetr.io/res/icon/cached.png'))).text();
+    assert.equal(cloneCalls, clonesBefore, 'Already-cached asset must skip res.clone()');
+
+    // Single flaky subresource failure must NOT flip offlineMode when live probe confirms online
+    failSubresource = true;
+    await assert.rejects(() => protocolHandler(new Request('https://tetr.io/res/icon/flaky.png')), /transient reset/);
+    assert.equal((await handlers.get('twfoxtetrio-offline-status')()).offlineMode, false);
+
+    // Update tetrio.js to newer buildId without refreshing environment.bin -> offline env must NOT serve stale build
+    await (await protocolHandler(new Request('https://tetr.io/js/tetrio.js?hv=new.cy.20261229T052018'))).text();
+    await new Promise((r) => setTimeout(r, 35));
+
+    onlineNet = false;
+    probeOnline = false;
+    const offEnv = await protocolHandler(new Request('https://tetr.io/api/server/environment', {
+      headers: { Accept: 'application/vnd.osk.theorypack' }
+    }));
+    const envBuf = Buffer.from(await offEnv.arrayBuffer());
+    assert.ok(envBuf.toString('utf8').includes('20261229T052018'), 'Must bypass stale environment.bin and match new buildId');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
